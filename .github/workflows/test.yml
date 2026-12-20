@@ -1,0 +1,25 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check JavaScript syntax
+        run: |
+          node --check lighthouse/assistant/lib.mjs
+          node --check lighthouse/assistant/mcp-server.mjs
+          node --check lighthouse/assistant/selftest.mjs
+          node --check lighthouse/hooks/context-guard.mjs
+      - name: Run selftest
+        run: node lighthouse/assistant/selftest.mjs

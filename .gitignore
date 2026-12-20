@@ -1,0 +1,11 @@
+node_modules/
+.ops-store/
+.lighthouse/
+【灯塔协议】接手必读.md
+【灯塔协议】交接提示词*.md
+【灯塔协议】历史日志.md
+*.log
+*.tmp-*
+*.zip
+.DS_Store
+Thumbs.db

@@ -1,0 +1,88 @@
+{
+  "$schema": "https://kimi.com/schemas/kimi.plugin.schema.json",
+  "name": "lighthouse",
+  "version": "2.8.0",
+  "description": "灯塔协议 2.8.0：修复嵌套项目目标迁移、注册异常导致的提醒失效、API dry-run 假绿灯与失败目标串线；支持有效模型核验、人工接力目标绑定和真实剪贴板回执。助手代码完全内置。",
+  "keywords": [
+    "lighthouse",
+    "灯塔协议",
+    "handoff",
+    "交接",
+    "接力",
+    "上下文",
+    "context",
+    "换窗",
+    "window-switch"
+  ],
+  "author": "Lighthouse contributors",
+  "license": "MIT",
+  "skills": "./skills/",
+  "systemPromptPath": "./SYSTEM.md",
+  "commands": "./commands/",
+  "mcpServers": {
+    "lighthouse-assistant": {
+      "command": "node",
+      "args": [
+        "./assistant/mcp-server.mjs"
+      ]
+    }
+  },
+  "hooks": [
+    {
+      "event": "PostToolUse",
+      "command": "node ./hooks/context-guard.mjs post-tool-use",
+      "timeout": 10
+    },
+    {
+      "event": "UserPromptSubmit",
+      "command": "node ./hooks/context-guard.mjs user-prompt-submit",
+      "timeout": 10
+    },
+    {
+      "event": "SessionHeartbeat",
+      "command": "node ./hooks/context-guard.mjs heartbeat",
+      "timeout": 10
+    },
+    {
+      "event": "Stop",
+      "command": "node ./hooks/context-guard.mjs stop",
+      "timeout": 10
+    },
+    {
+      "event": "SessionStart",
+      "command": "node ./hooks/context-guard.mjs session-start",
+      "timeout": 10
+    },
+    {
+      "event": "SessionEnd",
+      "command": "node ./hooks/context-guard.mjs session-end",
+      "timeout": 10
+    },
+    {
+      "event": "SubagentStart",
+      "command": "node ./hooks/context-guard.mjs subagent-start",
+      "timeout": 10
+    },
+    {
+      "event": "SubagentStop",
+      "command": "node ./hooks/context-guard.mjs subagent-stop",
+      "timeout": 10
+    },
+    {
+      "event": "PreCompact",
+      "command": "node ./hooks/context-guard.mjs pre-compact",
+      "timeout": 10
+    },
+    {
+      "event": "PostCompact",
+      "command": "node ./hooks/context-guard.mjs post-compact",
+      "timeout": 10
+    }
+  ],
+  "interface": {
+    "displayName": "灯塔协议 · 换窗助手",
+    "shortDescription": "灯塔协议 2.8.0：嵌套目标迁移 + 有效模型预检 + 完整回滚 + 人工接力绑定",
+    "longDescription": "灯塔协议 2.8.0 把项目状态与目标身份落盘。修复真实会话暴露的嵌套项目根冲突、hook 提醒中断、API 模型预检缺失、失败目标换绑与剪贴板假成功；新增 adopt_handoff 人工接力目标绑定。dry-run 与正式 API 交班共享有效模型只读预检，agent_config 缺失时可采用 wire 实际模型；失败恢复来源目标字段并区分 not_created/needs_recovery/unknown。\n\n插件面板开启即全局生效，无需项目档案、.lighthouse/enabled 或逐项目 init；仅最近一级 .lighthouse/disabled 或 excluded_paths 可显式关闭。首条用户消息明确下发 session_id、目标ID、目标档案与验签要求；档案不存在时按当前任务补建当前目标档案。\n\n同项目新会话默认各自拥有 goal_id 与 .lighthouse/goals/ 下的独立 Markdown 档案，路径带哈希防碰撞；同一目标接力时继承目标ID、标题、说明和档案，已有显式绑定保持不变。get_context_status/get_relay_context 支持 goal_id 精确查询，cwd 不能唯一确定目标时拒绝猜读。\n\n接力包含工作线、接管意图、所需能力、用户长期指令、目标身份和交接ID；API 创建后立即注册目标会话，首条消息携带本窗口 session_id。严格校验 HTTP/API 响应，结果不明时不盲目重放创建或投递。\n\n保留体量闸、上下文提醒、压缩重置、子代理隔离、cli/none 消费文件与状态锁。2.7.1 按 wire/Agent 终止证据回收 completed/cancelled/异常退出及缺失 Stop 的残留标记；真实运行、并发未完结或证据不足继续阻断交班。2.7.2 修正测量口径：token 事件按 measured/turn_recorded/usage.record 三条阶梯取最新（旧版只认 measured，长会话会冻结在开场值）；测量超过 freshness_ms 未更新即返回 stale 且 healthy=null，不再自称健康；会话仍在推进却拿不到测量时，超 stale_remind_ms 主动提醒交班、超 stale_block_ms 在 Stop 拦截；缓存绑定 session_id 与 wire 路径，禁止跨会话复用。配置损坏或状态及备份均不可读时 fail-closed。需要 Node.js ≥18。自检：node assistant/selftest.mjs。",
+    "developerName": "Lighthouse contributors"
+  }
+}

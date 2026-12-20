@@ -1,0 +1,138 @@
+---
+name: lighthouse-protocol
+description: 灯塔协议 2.8 全量规程与多目标档案手册。当需要补建项目灯塔档案、维护【灯塔协议】接手必读.md、执行复工判定/验签/交班/收工自检、识别同项目多会话目标、配置目标ID与独立档案、控制体量、处理子代理越权或排查换窗助手时使用。
+---
+
+# 灯塔协议 2.8.0 · 全局规程与多目标接力
+
+> 一句话：插件开启即全局生效，把项目状态和目标身份搬进文件，用"灯塔已亮 + 验签"确认交接；交班必须带「目标身份 + 工作线与接管意图 + 所需能力 + 用户长期指令」。改技能/插件时声明 `toolchain + await_user`；同一目标跨窗沿用 `goal_id`，无关目标不得混用档案。
+
+## 何时用本技能
+
+- 当前目标档案缺失或需要补齐结构（无需用 enabled/init 启用项目）；
+- 收尾 / 交班前的收工自检、接力包核对与档案更新；
+- 新窗口验签发现档案与现实不符时的修复流程；
+- 换窗助手（MCP 工具 / 钩子提醒 / 压缩重置 / 状态锁 / 日志）的行为排查。
+
+## 全局生效与显式排除（2.6）
+
+插件面板开启即对所有项目生效，无需项目档案、`.lighthouse/enabled` 或 `/lighthouse:init`。最近一级 `.lighthouse/disabled` 或本机 `excluded_paths` 可显式关闭。首条用户消息的【灯塔自动生效】会明确给出会话ID、目标ID、目标档案和验签要求；档案不存在时按当前任务补建当前目标档案，不得改读项目根或其他目标档案。
+
+## 多目标规则（2.6）
+
+- 新会话默认目标是 `goal_<session_id>`，默认档案是项目内 `.lighthouse/goals/` 下带哈希的独立 `.md`；不同会话即使同目录也不共读一份进度。
+- 接力时缺省继承当前目标与档案；显式传同一个 `goal_id` 可汇合到既有目标，但禁止跨项目，也不得把当前会话档案带给另一目标。
+- `goal_title` / `goal_objective` 用来区别人类可读目标；`goal_archive` 可显式指定项目内 `.md`，已有绑定保持不变。
+- `get_context_status` / `get_relay_context` 均可按 `goal_id` 精确查询；`ambiguous` 时顶层不选任何会话，仅凭 cwd 无法唯一确定目标时拒绝猜读。
+- 接力包末尾的投递凭证包含新窗口自己的 `session_id`；API create 后立即注册目标，并记录 `pending/delivered/prompt_seen`，不得把 delivered 当成模型已验签。
+- 2.8 允许当前已绑定目标向后来出现的子项目根迁移；自动迁移仅限有项目标记、未被其他活动会话共享的当前默认目标，显式迁移须给项目内 goal_archive；无关目标、兄弟项目和跨项目串接仍拒绝。目标注册异常只影响身份修复，不得再让上下文测量与 Stop 一起失效。
+- 人工新窗口用 `adopt_handoff(session_id=本窗口ID, handoff_id=正式交接ID, goal_id=目标ID)` 对齐真实记录；静态签名、dry-run ID 和时间戳猜测均不是绑定凭据。
+
+## 三层机制速览
+
+| 层 | 机制 | 作用 |
+|---|---|---|
+| 强制层 | 插件 SYSTEM.md 注入每个窗口 | 面板开启即生效；开局必须验签、消费交接、核对接力包 |
+| 档案层 | 当前目标档案（默认 `.lighthouse/goals/` 独立档案，保留显式绑定） | 目标 / 决策 / 文件地图 / 进度 / 日志 / 所需能力 / 用户长期指令 |
+| 助手层 | 内置 MCP 工具 + 生命周期钩子 | 实时测上下文、超阈值提醒、压缩后重置、一键开新窗口并把监视切过去 |
+
+## 新窗口接手流程（复工判定 + 验签 + 接力包）
+
+0. **复工判定（2.2 增，先做）**：读接力包「〇、本轮工作线与接管意图」。
+   - 工作线不是 `production`，或接管意图是 `await_user` / `await_decision` / `closed` → 只允许 ①验签 ②汇报上一窗口改了什么 ③问用户「还有没有其他需求」；**禁止**项目生产（写正文/炼句/建库/派写手），禁止按「档案下一步」顺推。
+   - 只有 `production` + `continue` 才可按交接词开工；缺字段按 `await_user` 处理。
+1. 先读接力包的目标ID与目标档案；否则按本窗口 session_id/goal_id 查目标。新目标默认读 `.lighthouse/goals/` 下的独立档案；已有显式绑定按绑定读取；档案不存在就补建当前目标档案，不得改读其他目标或共享根档案。2. 回复开头：
+   > 灯塔已亮：当前进度＝〔…〕，下一步＝〔…〕。验签：通过／发现 N 处不符（〔列出〕），已按现实为准处理。
+3. 验签三件事：①文件地图关键文件是否存在、时间戳是否合理；②【已完成】产物是否可用/测试真过；③【进行中】是否残留（上窗口死在半路的信号）。
+4. 不符 → 先修档案、记一条日志、向用户报告差异，再开工；盲信档案＝把过期事实源当真相。
+5. 消费交接：
+   - cli/none 模式：项目根 `【灯塔协议】交接提示词.md`，先验助手签名注释并核对正式交接ID/目标ID，再调 `adopt_handoff` 完成真实记录核验与目标绑定；通过后才归档并执行。dry-run ID 不得使用。
+   - api 模式：首条用户消息以 `【灯塔接力包 · 自动附加` 开头，直接执行；`.lighthouse/relay/` 下任何状态的记录都只是审计证据，禁止执行。
+   - API 失败后手工建窗：人工文件必须标“由主会话/用户人工生成”，禁止仿助手签名；从正式失败记录取交接ID，先 `adopt_handoff` 再读目标档案。创建结果不明或已有部分会话时禁止绑定覆盖，先核实。
+6. **接力包确认（强制）**：
+   - **复工判定**：工作线／接管意图／上一窗口改动的对象／新窗口第一动作；判为不得开工时只汇报并问用户；
+   - 逐项确认「本项目所需能力（插件 / Skill / MCP，灯塔除外）」已加载/可用；缺一项报告用户；
+   - 逐项复述「用户长期指令与阶段目标」（阶段目标、完成到什么程度暂停、交付节奏、禁止事项）；缺一项问用户；
+   - 接力包标有 ⚠ 时先向用户确认并补录档案，再开工。
+
+## 子代理隔离（2.4：子代理不得交班）
+
+子代理（`Agent` / `AgentSwarm` 派出的 `agent-N`）与主会话**共用同一个 session_id**；`request_window_switch` 只带 session_id 无法证明调用者。2.4 起插件强制：
+
+- **钩子层**：`SubagentStart` / `SubagentStop` 维护运行标记，同时提供时优先记录真实 `agentId`；子代理运行期间，`Stop` 不拦截、不发换窗提醒，`PreCompact`/`PostCompact`/`PostToolUse` 跳过。子代理再也不会被"上下文 50%"提醒逼着交班。
+- **工具层**：`request_window_switch` / `adopt_handoff` / `defer_handoff` 只接受主会话调用。有子代理运行 → 拒绝；从会话 `agents/*/wire.jsonl` 尾部反查最近的同名 `tool.call`，调用者不是 `main` 或查不到 → 拒绝（fail-closed）。
+- **规矩层**：派子代理的任务书必须写死「除指定产物外不得创建/修改/删除任何文件；不得调用灯塔/交班/换窗类工具」。子代理只返回结论，交班由主会话决定。
+- **交班时机**：有子代理运行中时交班会被拒绝；先等子代理结束（或让它退出），再由主会话交班。
+- **终止证据回收（2.7.1）**：completed/cancelled/异常退出及 SubagentStop 丢失的同名残留，由 Start/Stop、心跳、状态查询和交班前校验共同对账；只有 wire/Agent 回执证明终止才清除。真实运行、后台未完成、部分并发仍在跑、wire 损坏或无终止证据均保持阻断。
+- **排查**：`get_context_status` 的 `subagents_running` 列出运行中的子代理；`get_monitor_state.sessions.<id>.subagents` 看标记。标记残留时先查 `turn.ended`/`agent.turn.ended` 与 Agent 回执，让插件按证据回收；不要手改 state.json、删标记或靠 TTL/重启规避。
+
+2026-10-22 事故：回读子代理 #11 在只读任务中越权改接手必读并调用 `request_window_switch` 生成新会话；根因是钩子把子代理的 Stop 当主窗口、工具只认 session_id。2.4 的两层拦截即为此而设。
+
+## 主动交班流程（上下文 ≥ 阈值）
+
+1. 收拢当前原子步骤，产物落盘；
+2. 更新主档案：快照勾掉、下一步写清、检查点清空、日志追加；补齐第七、八节；**顺手做体量轮转**（日志只留最近 6 条，老的移入 `【灯塔协议】历史日志.md`）；
+3. 调用 `get_relay_context(session_id=本窗口ID)`，核对档案章节与本机可用 MCP/插件/Skill 清单，并看 `sizes`：**err 项先瘦身，否则第 4 步会被拒绝**；
+4. 调用 `request_window_switch`，参数：
+   - `handoff_prompt`：当前进度＋下一步＋关键文件绝对路径＋坑警告；
+   - **`work_line`**（2.2）：`production` / `toolchain` / `maintenance` / `research` / `mixed`——**本轮改的是技能/插件/脚本就填 `toolchain`，不要填 production**；
+   - **`handoff_intent`**（2.2）：`continue` / `await_user` / `await_decision` / `closed`——**工具链改进线默认 `await_user`**（新窗口只汇报、问用户还有没有其他需求）；
+   - **`changed_scope`**：上一窗口改动的对象（例：技能本体 `condense-novel-engine`，项目文件零改动）；
+   - **`next_action`**：新窗口第一动作一句话；
+   - **`do_not`**：本轮专用禁止事项（Markdown 列表，例：不得执行小说项目生产）；
+   - `required_capabilities`：所需插件/Skill/MCP 的 Markdown 列表（缺省时自动读档案第七节）；
+   - `user_directives`：阶段目标、暂停/交付条件、禁止事项（缺省时自动读档案第八节）；
+   - **目标参数**：`goal_id` 缺省继承；`goal_title` / `goal_objective` 区分目标；`goal_archive` 缺省用当前目标绑定档案，新目标自动分配 `.lighthouse/goals/` 独立 `.md`，也可显式指定项目内路径；
+   - `session_id=本窗口会话ID`（**必传**；显式 id 不存在会报错，不会回退 current）；
+   - 确实没有内容时传 `allow_missing_context=true`，接力包会带 ⚠，新窗口先问用户。
+   - 工作线/接管意图缺省不阻断（默认 `await_user` 保守处理）；要强制需在 `~/.kimi-code/lighthouse/config.json` 设 `relay_require_work_line: true`。
+   - **体量闸（2.3）**：接手必读 ≤8,000／看板 ≤6,000／接力包 ≤8,000 字符为 ok；超 err（14,000／10,000／16,000）默认**拒绝交班**，确实必须超长才传 `allow_oversize=true` 并写明原因。
+5. 助手按 `launch` 配置执行：
+   - `api`（默认）：本地服务静默建会话，首条接力包自动注入；审计记录写 `.lighthouse/relay/`；**不写**消费文件，避免同一指令执行两次/阻塞下一次交班；
+   - `cli`：写项目根交接文件 + 剪贴板，启动新窗口（需用户 Ctrl+V）；
+   - `none`：只写交接文件 + 剪贴板 + 审计记录，不自动建会话/窗口。
+6. 旧窗口收工。需要时用 `get_context_status` 自查、`get_monitor_state` 查助手状态。
+7. api dry-run 会共享正式建窗的服务、来源会话与有效模型预检，但不代表创建必然成功；用户改选模型后必须重新 dry-run。剪贴板只看 `clipboard_set`，失败就改走文件。正式交班失败后继续使用旧窗必须重启保活；`needs_recovery`/结果不明不得盲目重试。
+
+## 提醒与压缩（2.7）
+
+- 阈值默认 0.5；通知使用短句编号步骤。超阈值后每上升 5 个百分点再次提醒，同档不重复；`reminder_step_pct` 可调整步长。
+- `enforce`：`once`（首档 Stop 只拦一次）｜`every-turn`（持续拦截）。从首个 +5% 新档起，即使 once 也持续拦截，直到交班或 `defer_handoff`；20 秒内不重复拦。
+- 用户明确叫停：调用 `defer_handoff(session_id=…, reason=…, minutes=…)`，不要只写一句话；到期自动恢复。
+- `PreCompact` 重置提醒；`PostCompact` 清空测量缓存并重置提醒；上下文回落后（跌破 `threshold*0.8` 或单次下降 >15 个百分点）也会自动重置。压缩后可以再次被提醒。
+- 模型上限按会话 wire 的 `modelAlias` 从 `config.toml` 解析并钉住；解析不到时返回 `limit unknown`，**不按百分比误报**，只提示设置 `model_limit`。
+- 测量用增量缓存：只读新增尾部；读不到新测量时返回上次已知值 + `stale`，不再动辄 `unknown`。
+
+## 收工自检清单
+
+- [ ] 产物已落盘（路径写进文件地图）
+- [ ] 进度快照已更新
+- [ ] 进行中检查点已清空
+- [ ] 进度日志已追加（注明模型与日期）
+- [ ] 遗留风险已写清
+- [ ] 待拍板事项无遗漏
+- [ ] 第七节「所需能力」已更新，且已确认本机可用
+- [ ] 第八节「用户长期指令与阶段目标」已更新（含暂停/交付条件）
+- [ ] 体量在预算内（2.3）：档案 ≤8,000／看板 ≤6,000／接力包 ≤8,000 字符；日志只留最近 6 条
+- [ ] 同一事实没有写在多处（版本号/工作线/进度各自只有一个出处）
+
+## 换窗助手排查
+
+- 配置文件：`~/.kimi-code/lighthouse/config.json`
+  - `threshold` 默认 0.5（写 50 会自动归一）；
+  - `launch`：`api`（默认）｜`cli`（TUI，Windows）｜`none`（只写文件+剪贴板）；
+  - `enforce`：`once`｜`every-turn`；
+  - `reminder_step_pct`：默认 5；超阈值后每上升 5 个百分点再次提醒并加强 Stop；
+  - `excluded_paths`：默认 `[]`；明确排除的绝对目录数组，子目录也关闭；相对路径会报错；
+  - `model_limit`：默认 `null` 自动；显式数字优先级最高；
+  - `relay_require_context`：默认 true（缺所需能力/用户指令时拒绝交班）；
+  - `log_max_bytes` / `log_keep`：默认 2MB × 3 份自动轮转；
+  - `api_timeout_ms` / `api_attempts`：默认 6000ms × 2 次。
+- 状态文件：`~/.kimi-code/lighthouse/state.json`（带 `.bak`；写入走 `state.lock` 锁）；日志：`monitor.log`（2MB 轮转，心跳只在百分比变化/10 分钟时写一行）。
+- 提醒通道：首条消息含 session_id + 自动生效指令 + 目标档案；超阈后按 5% 档位提醒；回合结束 Stop 按档位与 `enforce` 拦截；PreCompact/PostCompact 重置。
+- 交接文件：cli/none 消费前核对交接ID/目标ID再改名；api 模式记录在 `.lighthouse/relay/`，任何状态都禁止执行；未消费文件与并发交接会阻止覆盖。
+- 多窗口：优先传 session_id 或 goal_id；`ambiguous` 时顶层 `session_id=null` 且不测量任何候选，不得选中后继续。cwd 仅在唯一匹配时使用；交班/暂停仍强制显式 session_id。
+- 配置/状态：配置损坏会 fail-closed，不恢复默认 api；状态损坏优先读 `.bak`，两者都不可读则拒绝覆盖。
+- 自检：`node ~/.kimi-code/plugins/managed/lighthouse/assistant/selftest.mjs`（临时环境全量回归）；`--real` 只读检查真实环境；`/lighthouse:selftest` 命令会调用它。2.8.0 发布验收基线为 275/275，含嵌套项目事故的嵌套项目根、有效模型预检、失败回滚、人工目标绑定与真实剪贴板回执回归。
+- 改代码后生效：`/reload` 或禁用→启用插件；旧 MCP 进程是长寿命的，不会热更新。
+- 需要 Node.js ≥ 18；`cli` 模式目前仅 Windows（其他平台会明确报错，请用 api/none）。
