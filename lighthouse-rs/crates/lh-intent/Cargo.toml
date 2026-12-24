@@ -1,0 +1,8 @@
+[package]
+name = "lh-intent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Lighthouse L10 pure-logic governance rules (ICG, write scope, induction, deny actions)"
