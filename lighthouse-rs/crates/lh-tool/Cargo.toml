@@ -1,0 +1,16 @@
+[package]
+name = "lh-tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "lighthouse-tool binary: 9 subcommands incl. hook (L08)"
+
+[[bin]]
+name = "lighthouse-tool"
+path = "src/main.rs"
+
+[dependencies]
+lh-cli = { path = "../lh-cli" }
+lh-hook = { path = "../lh-hook" }
