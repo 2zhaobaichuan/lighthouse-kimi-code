@@ -1,0 +1,16 @@
+[package]
+name = "lh-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Lighthouse CLI library: subcommands, 274-check native selftest, audits (L08)"
+
+[lib]
+name = "lh_cli"
+path = "src/lib.rs"
+
+[dependencies]
+lh-core = { path = "../lh-core" }
+serde_json = "=1.0.157"
