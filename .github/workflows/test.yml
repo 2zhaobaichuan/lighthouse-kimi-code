@@ -1,25 +1,21 @@
 name: test
-
 on:
   push:
   pull_request:
 
-permissions:
-  contents: read
-
 jobs:
-  selftest:
+  rust:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: 20
-      - name: Check JavaScript syntax
-        run: |
-          node --check lighthouse/assistant/lib.mjs
-          node --check lighthouse/assistant/mcp-server.mjs
-          node --check lighthouse/assistant/selftest.mjs
-          node --check lighthouse/hooks/context-guard.mjs
-      - name: Run selftest
-        run: node lighthouse/assistant/selftest.mjs
+          components: rustfmt, clippy
+      - name: cargo fmt check
+        run: cargo fmt --manifest-path lighthouse-rs/Cargo.toml --all -- --check
+      - name: cargo clippy
+        run: cargo clippy --manifest-path lighthouse-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
+      - name: cargo test
+        run: cargo test --manifest-path lighthouse-rs/Cargo.toml --workspace --all-targets --locked
+      - name: selftest 302
+        run: cargo run --manifest-path lighthouse-rs/Cargo.toml -p lh-tool --bin lighthouse-tool --locked -- selftest
