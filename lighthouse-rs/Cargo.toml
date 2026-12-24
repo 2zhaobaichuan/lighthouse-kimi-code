@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["crates/lh-core", "crates/lh-mcp", "crates/lh-hook", "crates/lh-cli", "crates/lh-tool", "crates/lh-intent"]
+
+[workspace.package]
+version = "0.0.0-l01"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
