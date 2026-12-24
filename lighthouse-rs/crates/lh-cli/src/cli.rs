@@ -5,7 +5,7 @@ lighthouse-tool — 灯塔协议原生命令行
 
 用法：
   lighthouse-tool hook <channel>                               钩子通道（11 通道，含 pre-tool-use 写集/黑名单通道）
-  lighthouse-tool selftest [--real] [--keep] [--json]          302 项原生自检（账 A 274 项＋R 账 28 项；临时夹具；--real 只读跑账 A）
+  lighthouse-tool selftest [--real] [--keep] [--json]          302 项原生自检（账 A 274 项＋R 账 28 项；临时夹具）；--real 真实环境只读体检（常规 4 项、2–6 项，不跑账 A/R）
   lighthouse-tool status [--session <id>] [--json]             当前会话与监视状态（复用 MCP 工具）
   lighthouse-tool init [--goal <id>]                           按需补建当前目标档案（嵌入模板，从不覆盖）
   lighthouse-tool diagnose [--json]                            只读环境诊断
@@ -39,5 +39,19 @@ pub fn run(args: &[String]) -> i32 {
             eprint!("{USAGE}");
             2
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_selftest_real_help_matches_real_read_only_inspection() {
+        assert!(USAGE.contains("302") && USAGE.contains("274"));
+        assert!(USAGE.contains("--real 真实环境只读体检（常规 4 项、2–6 项，不跑账 A/R）"));
+        assert!(!USAGE.contains("仅跑账 A"));
+        assert!(!USAGE.contains("只读跑账 A"));
+        assert!(!USAGE.contains("仅 A 账"));
     }
 }

@@ -91,7 +91,7 @@ pub const SEC_TRACE: &str = r#"## 十 过程真相可查（只读取证，零写
 压缩后先复核：`found=false` 仅表示当前查询条件下未命中证据，不等于历史已被抹除；`trace_wire` 的 `interrupted` 按末行 JSON 与 `prompt.completed.reason` 两条机械规则给出，运行中会话结合 mtime 交叉核对。
 - `trace_enabled=false` 时隐藏 4 个 trace 工具并拒调用（按未知工具返回），同时 L15 `post_compact_verify` 直接 Skip（0 GET/0 POST、不写去重标记）；`context_switch` 换窗提醒不受 `trace_enabled` 影响照常工作。"#;
 
-pub const README_EDITS: [(&str, &str); 13] = [
+pub const README_EDITS: [(&str, &str); 14] = [
     (
         "三层功能，一个插件，助手代码**完全内置**（不需要用户额外安装任何程序，只需要本机有 Node.js ≥ 18）。",
         "三层功能，一个插件，助手代码、生命周期钩子与自检全部内置为 **Rust 原生可执行文件**（Windows 包自包含，无需安装外部脚本运行时）。",
@@ -122,7 +122,7 @@ pub const README_EDITS: [(&str, &str); 13] = [
     ),
     (
         "- 自检：`node ~/.kimi-code/plugins/managed/lighthouse/assistant/selftest.mjs`。2.8.0 工作副本基线为 275 项通过，覆盖嵌套根事故的嵌套项目根、有效模型 dry-run、失败身份回滚、部分创建保留、人工目标绑定、主会话凭据落盘竞态与剪贴板真实回执；历史 2.7.1 基线为 208 项。",
-        "- 自检：`\"$HOME/.kimi-code/plugins/managed/lighthouse/bin/lighthouse-tool.exe\" selftest`（临时环境原生全量回归：账 A 274 项对应 275 次执行口径＋R 账 28 项＝302 PASS；`--real` 只读检查真实环境、仅跑账 A 不跑 R 账）。",
+        "- 自检：`\"$HOME/.kimi-code/plugins/managed/lighthouse/bin/lighthouse-tool.exe\" selftest`（临时环境原生全量回归：账 A 274 项对应 275 次执行口径＋R 账 28 项＝302 PASS；`--real` 对真实环境做独立少量只读体检，常规 4 项、范围 2–6 项，不跑账 A/R 全量回归）。",
     ),
     (
         "## 故障排查",
@@ -147,6 +147,10 @@ pub const README_EDITS: [(&str, &str); 13] = [
             "\n\n- **L09 状态与交班合同边界**：dry-run 的 `last_user_prompt_at` 快照在状态锁内一致读取与写入；快照为 `0` 表示 dry-run 时尚无用户输入（2.8.0 行为对等的 0 哨兵边界：其后用户输入推进时间戳并改变正式文本时不按时间戳判 stale，非零快照则任何新消息均判 stale 拒绝），此为正式合同边界。`expected_current_handoff_id` 在同会话同目标复活后再次交班时强制必填且须等于当前 head、主动传入时必校验相等；非复活普通正式交班未传时不强制必填。"
         ),
     ),
+    (
+        "# 灯塔协议 · 换窗助手（Kimi Code 插件）2.8.0",
+        "# Lighthouse 协议（灯塔协议）3.0 · 插件包说明",
+    ),
 ];
 
 pub const SKILL_EDITS: [(&str, &str); 9] = [
@@ -164,7 +168,7 @@ pub const SKILL_EDITS: [(&str, &str); 9] = [
     ),
     (
         "- 自检：`node ~/.kimi-code/plugins/managed/lighthouse/assistant/selftest.mjs`（临时环境全量回归）；`--real` 只读检查真实环境；`/lighthouse:selftest` 命令会调用它。2.8.0 工作副本验收基线为 275/275，含嵌套根事故的嵌套项目根、有效模型预检、失败回滚、人工目标绑定与真实剪贴板回执回归。",
-        "- 自检：`\"$HOME/.kimi-code/plugins/managed/lighthouse/bin/lighthouse-tool.exe\" selftest`（临时环境全量回归：274 A＋28 R＝302 PASS；`--real` 只读真实环境、仅 A 账）；`/lighthouse:selftest` 命令会调用它。覆盖 2.4 子代理隔离、2.8 嵌套项目根/有效模型/完整回滚/人工接力，以及 state v4、治理与 trace/持续指令开关回归。",
+        "- 自检：`\"$HOME/.kimi-code/plugins/managed/lighthouse/bin/lighthouse-tool.exe\" selftest`（临时环境全量回归：274 A＋28 R＝302 PASS；`--real` 对真实环境做独立少量只读体检，常规 4 项、范围 2–6 项，不跑账 A/R 全量回归）；`/lighthouse:selftest` 命令会调用它。覆盖 2.4 子代理隔离、2.8 嵌套项目根/有效模型/完整回滚/人工接力，以及 state v4、治理与 trace/持续指令开关回归。",
     ),
     (
         "- 需要 Node.js ≥ 18；`cli` 模式目前仅 Windows（其他平台会明确报错，请用 api/none）。",
@@ -200,11 +204,11 @@ pub const SELFTEST_MD_EDITS: [(&str, &str); 3] = [
     ),
     (
         "- 若用户想看真实环境的只读体检：`node ~/.kimi-code/plugins/managed/lighthouse/assistant/selftest.mjs --real`（只读，不写状态）。",
-        "- 若用户想看真实环境的只读体检：`\"$HOME/.kimi-code/plugins/managed/lighthouse/bin/lighthouse-tool.exe\" selftest --real`（只读，不写状态；`--real` 仅跑账 A）。",
+        "- 若用户想看真实环境的只读体检：`\"$HOME/.kimi-code/plugins/managed/lighthouse/bin/lighthouse-tool.exe\" selftest --real`（只读，不写状态；独立少量真实环境检查项，常规 4 项、范围 2–6 项，不跑账 A/R 全量回归）。",
     ),
     (
         "- 默认在临时 `KIMI_CODE_HOME` 造夹具",
-        "- Rust 原生自检共 302 项（账 A 274 项＋R 账 28 项；`--real` 仅跑账 A 只读）；默认在临时 `KIMI_CODE_HOME` 造夹具",
+        "- Rust 原生自检共 302 项（账 A 274 项＋R 账 28 项）；`--real` 不跑上述全量账本，改为对真实环境做独立少量只读检查（常规 4 项、范围 2–6 项）；默认在临时 `KIMI_CODE_HOME` 造夹具",
     ),
 ];
 
@@ -1012,5 +1016,55 @@ mod tests {
             "{SEC_SCOPE}\n\n{SEC_INDUCTION}\n\n{SEC_CONTINUATION}\n\n{SEC_TRACE}\n"
         ));
         assert!(validate_system_budget(&base_clean, &physical).is_err());
+    }
+
+    #[test]
+    fn l11a_unit_package_doc_copy_matches_real_mode_and_3_0_title() {
+        let readme = apply_anchor_edits(
+            include_str!("../../../tests/fixtures/lighthouse/README.md"),
+            &README_EDITS,
+            "README.md",
+        )
+        .unwrap();
+        let first_line = readme.lines().next().unwrap();
+        assert_eq!(first_line, "# Lighthouse 协议（灯塔协议）3.0 · 插件包说明");
+        assert!(first_line.contains("3.0") && !first_line.contains("2.8.0"));
+        assert!(readme.contains(
+            "`--real` 对真实环境做独立少量只读体检，常规 4 项、范围 2–6 项，不跑账 A/R 全量回归"
+        ));
+
+        let skill = apply_anchor_edits(
+            include_str!("../../../tests/fixtures/lighthouse/skills/lighthouse-protocol/SKILL.md"),
+            &SKILL_EDITS,
+            "SKILL.md",
+        )
+        .unwrap();
+        assert!(skill.contains(
+            "`--real` 对真实环境做独立少量只读体检，常规 4 项、范围 2–6 项，不跑账 A/R 全量回归"
+        ));
+
+        let selftest_md = apply_anchor_edits(
+            include_str!("../../../tests/fixtures/lighthouse/commands/selftest.md"),
+            &SELFTEST_MD_EDITS,
+            "commands/selftest.md",
+        )
+        .unwrap();
+        assert!(selftest_md.contains(
+            "`--real` 不跑上述全量账本，改为对真实环境做独立少量只读检查（常规 4 项、范围 2–6 项）"
+        ));
+        assert!(
+            selftest_md
+                .contains("独立少量真实环境检查项，常规 4 项、范围 2–6 项，不跑账 A/R 全量回归")
+        );
+
+        for (label, text) in [
+            ("README.md", &readme),
+            ("SKILL.md", &skill),
+            ("commands/selftest.md", &selftest_md),
+        ] {
+            assert!(!text.contains("仅跑账 A"), "{label} stale 仅跑账 A");
+            assert!(!text.contains("仅 A 账"), "{label} stale 仅 A 账");
+            assert!(!text.contains("只读跑账 A"), "{label} stale 只读跑账 A");
+        }
     }
 }
