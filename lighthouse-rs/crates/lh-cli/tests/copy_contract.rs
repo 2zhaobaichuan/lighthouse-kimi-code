@@ -242,6 +242,7 @@ fn copy_contract_readme_skill_init_and_template_contracts() {
     let readme = read_text(&out.join("README.md"));
     let skill = read_text(&out.join("skills/lighthouse-protocol/SKILL.md"));
     let init_md = read_text(&out.join("commands/init.md"));
+    let selftest_md = read_text(&out.join("commands/selftest.md"));
     let tpl = read_text(&out.join("assets/接手必读模板.md"));
 
     for (label, text) in [
@@ -326,4 +327,46 @@ fn copy_contract_readme_skill_init_and_template_contracts() {
         assert!(tpl.contains(token), "TEMPLATE missing {token}");
     }
     assert!(!tpl.contains("不得**开工项目生产") && !tpl.contains("**不得**开工项目生产"));
+
+    let readme_first_line = readme.lines().next().expect("README non-empty");
+    assert_eq!(
+        readme_first_line, "# Lighthouse 协议（灯塔协议）3.0 · 插件包说明",
+        "README first line must be exact 3.0 package title"
+    );
+    assert!(
+        readme_first_line.contains("3.0") && !readme_first_line.contains("2.8.0"),
+        "README first line must contain 3.0 and not 2.8.0"
+    );
+    let real_inspect_phrase =
+        "`--real` 对真实环境做独立少量只读体检，常规 4 项、范围 2–6 项，不跑账 A/R 全量回归";
+    assert!(
+        readme.contains(real_inspect_phrase),
+        "README --real contract mismatch"
+    );
+    assert!(
+        skill.contains(real_inspect_phrase),
+        "SKILL --real contract mismatch"
+    );
+    assert!(
+        selftest_md.contains("独立少量真实环境检查项，常规 4 项、范围 2–6 项，不跑账 A/R 全量回归")
+            && selftest_md.contains(
+                "`--real` 不跑上述全量账本，改为对真实环境做独立少量只读检查（常规 4 项、范围 2–6 项）"
+            ),
+        "commands/selftest.md --real contract mismatch"
+    );
+    for (label, text) in [
+        ("README.md", &readme),
+        ("commands/selftest.md", &selftest_md),
+        ("SKILL.md", &skill),
+    ] {
+        for stale in ["仅跑账 A", "仅 A 账", "只读跑账 A"] {
+            assert!(!text.contains(stale), "{label} contains stale {stale}");
+        }
+    }
+    assert!(
+        !lh_cli::USAGE.contains("仅跑账 A")
+            && !lh_cli::USAGE.contains("只读跑账 A")
+            && !lh_cli::USAGE.contains("仅 A 账"),
+        "cli USAGE contains stale --real ledger A copy"
+    );
 }
