@@ -9,3 +9,6 @@ node_modules/
 *.zip
 .DS_Store
 Thumbs.db
+/target/
+lighthouse-rs/target/
+*.pdb
