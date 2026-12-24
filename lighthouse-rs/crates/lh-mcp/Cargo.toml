@@ -1,0 +1,20 @@
+[package]
+name = "lh-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Lighthouse MCP server (stdio JSON-RPC 2.0 skeleton, L04)"
+
+[lib]
+name = "lh_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lighthouse-mcp"
+path = "src/main.rs"
+
+[dependencies]
+lh-core = { path = "../lh-core" }
+serde_json = "=1.0.157"
