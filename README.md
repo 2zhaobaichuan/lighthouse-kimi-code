@@ -38,7 +38,7 @@
 - **真值表硬门**：
   - `classification=error/conflict/overreach` 只能 `stop`（用户命令本身有错或越权必须停下，不能硬做）。
   - `G-IRREV`/`G-CONFLICT`/`G-PERM` **绝不因 `self_fill` 模式被放行继续**（只能 `ask`/`stop`）；`hard_stop` 每 prompt 至多阻断一次（防死循环），优先级高于 `self_fill`。
-  - `decision=continue` 必须携带 `preserved_verbatim[]` 逐字保留片段，每条 `verbatim` 非空白且经 `quote_verify` 对真实用户消息做**机械子串核验**（伪造拼接、空串、跨段拼出不存在的句子一律拒绝）。
+  - 声明了非空 `explicit_constraints` 且 `decision=continue` 时，必须携带非空 `preserved_verbatim[]` 逐字保留片段，每条 `verbatim` 非空白且经 `quote_verify` 对真实用户消息做**机械子串核验**（伪造拼接、空串、跨段拼出不存在的句子一律拒绝；未声明 `explicit_constraints` 时 `preserved_verbatim` 允许为空）。
   - 非实质缺口允许在 `assumptions[]` 写明 `basis` 与 `impact_if_wrong` 后选安全默认继续（`self_fill` 模式），不打断流式工作；`intent_gate=off` 只写审计不改状态，提供显式逃生口。
 - **原话核验的真实消息池（3.0 最新加固）**：`quote_verify` 直接只读宿主 `main/wire.jsonl`，机械索引并只索引真实人类输入：
   - `turn.prompt` 且 `origin.kind="user"`（输入框消息，按 `clientMetadata` 的 `display_text` → 旧 `origin.display_text` → 非 hook `input` 块回退顺序，并额外索引非 hook `input` 全文防短标签截断）；
@@ -100,7 +100,7 @@
 - **`record_continuation_directive` 目标级持久授权**：只有 `source_quote` 通过 `quote_verify` 真实原话子串核验（≤500 字）才能 `grant`（`action="grant"`，含 `mode="until_done"`、非空合法 `scope` 工作线集合、`stop_conditions` 必须同时含 `goal_complete` 与 `quota_exhausted`）或 `revoke`（撤销后保留原 `directive_id` 与 `source_quote` 审计轨迹，`status=revoked`）。仅主会话可调用，子代理调用拒绝；`goal_id` 必须等于当前会话绑定目标。
 - **统一 `resume_decision` 判定与优先级**：每次复工由插件计算结构化 `resume_decision`（`proceed`、`basis`、`user_quote`/`directive_id`），优先级为：
   **本轮用户新消息 ＞ 生效中的持续指令 ＞ `handoff_intent` ＞ 保守默认 `default_ask`**。
-  - 本轮用户消息如果写「先问我」「停」，永远压过旧的持续授权（并可调 `record_continuation_directive(action="revoke")` 留痕撤销）。
+  - 按协议纪律与用户指令优先级，本轮用户新消息（如「先问我」「停」）压过旧的持续授权，并可调 `record_continuation_directive(action="revoke")` 留痕撤销；源码边界：`resume_decision` 的 `user_message` 分支由模型如实传入 `user_message_authorizes_continue` 触发，插件核验结构标志而不分析该条消息文本语义，新窗口收到老板直接新消息时仍按协议纪律保证老板最新指令优先。
   - `proceed=true` 时验签确认后直接按交接下一步开工；`proceed=false`（`default_ask`）时先验签、汇报上一窗改动并确认意图。
 - **硬边界不被续行覆盖**：`work_line` 只定允许域（`toolchain` 不写小说正文、`maintenance` 只整理档案）；**待用户拍板事项、权限/审批闸、硬禁止表、不可逆高风险确认照常停**，单阶段机械 GO 不外推为最终业务/文学验收。
 - `continuation_enabled` 默认 `true`，设为 `false` 可整体回退到保守确认行为。
@@ -128,9 +128,9 @@
 **机制**：
 
 - **原生自包含**：仅 Windows；包内 2 个 exe、11 个 hook 通道与 MCP 全部由 Rust 编译；`lighthouse-tool.exe` 提供 9 个子命令（含 `hook` 通道、`selftest`、`status`、`init`、`diagnose`、`audit-no-node`、`audit-intent-purity`、`deploy`、`rollback`）。
-- **全量自检 `selftest` 302 PASS**：账 A **274 PASS / FAIL 0**（对应 275 次执行口径）＋ R 账 **28 PASS / FAIL 0**＝**302 PASS / FAIL 0**；默认在临时隔离 `HOME` 夹具运行，不碰真实状态；`--real` 对真实环境做只读体检（仅跑账 A 不跑 R 账）；`audit-no-node` 7 项机械证明无脚本运行时依赖，`audit-intent-purity` 审计纯逻辑 crate 零 IO 红线。
+- **全量自检 `selftest` 302 PASS**：账 A **274 PASS / FAIL 0**（对应 275 次执行口径）＋ R 账 **28 PASS / FAIL 0**＝**302 PASS / FAIL 0**；默认在临时隔离 `HOME` 夹具运行，不碰真实状态；`--real` 对真实环境做只读体检（跑独立的真实环境检查项，常规 4 项、范围 2–6 项，不跑账 A/R 全量回归）；`audit-no-node` 7 项机械证明无脚本运行时依赖，`audit-intent-purity` 审计纯逻辑 crate 零 IO 红线。
 - **`deploy` 与 `rollback`（参数见下文专章）**：`deploy` 先把原目标整目录逐字节备份到 `<备份目录>/payload` 并写带 sha256 的 `backup-manifest.json`，同卷旁路替换（避开运行中 exe 占用锁），随后跑 `audit-no-node` 7 项、MCP `initialize`＋`tools/list` 冒烟、目标内 `selftest`——**任一步失败自动从备份整目录还原并逐文件核 sha**。`rollback` 还原前先把 `state` 的 v4 字段（含 `goals[].continuation`）导出到 `state-v4-fields-<ts>.json` 再逐文件核 sha 还原。两者本身都不杀宿主进程，替换后由用户决定何时重载。
-- **状态与体量闸**：状态写入带随机所有者的文件锁（旧持有者不能删新锁，活锁不因超 15 秒被抢），锁内重读合并，状态损坏优先读 `.bak` 且不拿空状态覆盖；配置 JSON 损坏 fail-closed；日志按 2MB×3 轮转。档案体量分档预算自动测量（见下表），`warn`/`err` 时 `sizes.advice` 给出精确超出字符数、最大的 2–3 个 `##` 章节及精准瘦身建议；仅当进度日志记录 >6 条时才建议把最老条目移入历史日志，≤6 条时直接精简最大章节。
+- **状态与体量闸**：状态写入带随机所有者的文件锁（旧持有者不能删新锁，活锁不因超 15 秒被抢），锁内重读合并，状态损坏优先读 `.bak` 且不拿空状态覆盖；配置 JSON 损坏时交班拒绝开新窗（fail-closed），而钩子进程异常/超时与治理只读配置回退按放行/默认处理以保宿主可用（fail-open）；日志按 2MB×3 轮转。档案体量分档预算自动测量（见下表），`warn`/`err` 时 `sizes.advice` 给出精确超出字符数、最大的 2–3 个 `##` 章节及精准瘦身建议；仅当进度日志记录 >6 条时才建议把最老条目移入历史日志，≤6 条时直接精简最大章节。
 
 | 文件 | ok | warn | err（拒绝交班） |
 |---|---|---|---|
@@ -274,7 +274,7 @@
 
 - `/lighthouse:init` — 按需补建或修复当前目标档案（不是启用插件的前提，不创建 `.lighthouse/enabled`，不改写 `AGENTS.md`）。
 - `/lighthouse:status` — 汇报目标、会话、投递状态、上下文健康与接力缺失项。
-- `/lighthouse:selftest` — 临时隔离环境跑全量 302 项回归；带 `--real` 对真实环境做只读检查。
+- `/lighthouse:selftest` — 临时隔离环境跑全量 302 项回归；带 `--real` 对真实环境做独立少量只读检查（常规 4 项、范围 2–6 项，不跑 302 项全量账本）。
 
 ---
 
@@ -298,7 +298,7 @@
 # 临时隔离环境跑全量 302 项自测（不碰真实配置与状态）
 "$HOME/.kimi-code/plugins/managed/lighthouse/bin/lighthouse-tool.exe" selftest
 
-# 只读体检真实安装目录（仅跑账 A，不写真实状态）
+# 只读体检真实安装环境（独立少量检查项，不写真实状态）
 "$HOME/.kimi-code/plugins/managed/lighthouse/bin/lighthouse-tool.exe" selftest --real
 
 # 7 项无外部脚本依赖审计

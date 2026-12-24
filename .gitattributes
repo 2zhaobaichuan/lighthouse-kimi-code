@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.exe binary
+*.mjs.fixture binary
+*.png binary
+*.jpg binary
+*.zip binary
