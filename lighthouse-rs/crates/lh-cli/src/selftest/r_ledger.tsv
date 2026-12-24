@@ -1,0 +1,28 @@
+R03-P1	3 小时旧标记无终止证据且 wire 静止仍阻断	R03 子代理对账加固
+R03-N1	第一负样本：3 小时旧标记+wire 静止+main wire 未返回 Agent 调用+本回合 switch 必须阻断	R03 子代理对账加固
+R03-N2	3 小时旧标记+完整终止证据放行并回收	R03 子代理对账加固
+R03-N3	3 小时旧标记+半截证据（unknown 或 latest_terminal_at 不足）阻断	R03 子代理对账加固
+R03-N4	legacy 不可解析标记（无 started_at）保持阻断	R03 子代理对账加固
+R04-P1	无 marker 时也调用终止证据对账：完整证据放行不阻断	R04 终止证据路径
+R04-N1	半截证据不回收不降级：过期标记保留并阻断	R04 终止证据路径
+R06-P1	复活后再交班未声明 expected_current_handoff_id 拒绝	R06 复活后再交班
+R06-N1	复活后再交班声明正确 expected_current_handoff_id 放行并生成新一代	R06 复活后再交班
+R06-N2	expected_current_handoff_id 与当前 head 不符拒绝	R06 复活后再交班
+R07-P1	重放已 superseded 旧代次 adopt 拒绝	R07 generation 与当前 head
+R07-N1	当前 head adopt 放行	R07 generation 与当前 head
+R08-P1	H1 迟到失败回滚不覆盖 H2 新 head 与 generation	R08 回滚不覆盖新代次
+R08-N1	双失败反向回滚恢复最初 head 且不残留失败代次	R08 回滚不覆盖新代次
+R09-P1	dry-run 记录 prompt_revision 且无新消息正式交班放行	R09 prompt revision
+R09-N1	dry-run 后新增用户消息正式交班 stale 拒绝	R09 prompt revision
+R11-P1	capsule manifest 复算一致且 state_manifest 原样携带	R11 state_manifest
+R11-N1	manifest 字节变化触发 stale 拒绝	R11 state_manifest
+R11-N2	capsule 缺必需字段或 goal/generation 不符拒绝	R11 state_manifest
+R12-P1	revoked/disputed/immutable 状态位结构化可读	R12 capsule 状态位
+R12-N1	disputed 不自动转 accepted 且原样携带	R12 capsule 状态位
+R13-P1	legacy 单链末端可 adopt 且标 legacy_unverified	R13 legacy 与唯一 head
+R13-N1	legacy 多分支无唯一 head 时 adopt 拒绝	R13 legacy 与唯一 head
+R14-P1	prompt_seen 后 API 最终化仍为 prompt_seen	R14 prompt_seen 不降级
+R14-N1	普通路径 pending→delivered→prompt_seen	R14 prompt_seen 不降级
+MIG-P1	v3 只读不改且首写升 v4 填 generation=1 与 legacy_unverified=true	STATE-v4 迁移与导出
+MIG-N1	v4→v3→v4 往返 generation 不丢	STATE-v4 迁移与导出
+MIG-P2	回滚导出判据与 version 无关且导出头记录 version 与命中字段	STATE-v4 迁移与导出

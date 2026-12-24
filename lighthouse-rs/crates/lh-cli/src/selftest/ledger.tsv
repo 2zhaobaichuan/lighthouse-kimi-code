@@ -1,0 +1,274 @@
+HOST-EXISTING-001	threshold 默认 0.5	1. 配置与模型上限	343
+HOST-EXISTING-002	model_limit 默认 null（自动）	1. 配置与模型上限	344
+HOST-EXISTING-003	launch=none 被接受	1. 配置与模型上限	345
+HOST-EXISTING-004	分档提醒步长默认 5 个百分点	1. 配置与模型上限	346
+HOST-EXISTING-005	alias 精确匹配 -> 100000	1. 配置与模型上限	348
+HOST-EXISTING-006	未知 alias 不猜上限	1. 配置与模型上限	350
+HOST-EXISTING-007	threshold=50 自动归一为 0.5	1. 配置与模型上限	358
+HOST-EXISTING-008	首次测量 60000 tokens	2. 测量、增量缓存与 stale	368
+HOST-EXISTING-009	60000/100000 = 60%	2. 测量、增量缓存与 stale	369
+HOST-EXISTING-010	limit_known=true	2. 测量、增量缓存与 stale	370
+HOST-EXISTING-011	增量读到新测量 70000	2. 测量、增量缓存与 stale	377
+HOST-EXISTING-012	大工具输出后返回上次值 + stale	2. 测量、增量缓存与 stale	383
+HOST-EXISTING-013	超大增量头尾未命中时仍返回缓存 stale	2. 测量、增量缓存与 stale	392
+HOST-EXISTING-014	档案存在	3. 接力包与能力清单	402
+HOST-EXISTING-015	所需能力已识别	3. 接力包与能力清单	403
+HOST-EXISTING-016	用户长期指令已识别	3. 接力包与能力清单	404
+HOST-EXISTING-017	下一步已识别	3. 接力包与能力清单	405
+HOST-EXISTING-018	尚无目标身份的旧会话保留既有根档案	3. 接力包与能力清单	406
+HOST-EXISTING-019	接力包包含能力清单	3. 接力包与能力清单	412
+HOST-EXISTING-020	接力包包含用户长期指令	3. 接力包与能力清单	413
+HOST-EXISTING-021	完整接力包无缺失警告	3. 接力包与能力清单	414
+HOST-EXISTING-022	空档案 -> 两项阻断缺失 + 工作线警告	3. 接力包与能力清单	420
+HOST-EXISTING-023	工作线 toolchain 渲染	3. 接力包与能力清单	432
+HOST-EXISTING-024	await_user 判定为不得开工	3. 接力包与能力清单	433
+HOST-EXISTING-025	changed_scope/next_action/do_not 渲染	3. 接力包与能力清单	435
+HOST-EXISTING-026	production+continue 可开工	3. 接力包与能力清单	443
+HOST-EXISTING-027	缺工作线 -> 保守 await_user	3. 接力包与能力清单	449
+HOST-EXISTING-028	MCP 清单含 test-mcp 且排除灯塔	3. 接力包与能力清单	453
+HOST-EXISTING-029	Skill 清单含用户技能与插件技能	3. 接力包与能力清单	455
+HOST-EXISTING-030	插件清单含 test-plugin	3. 接力包与能力清单	457
+HOST-EXISTING-031	MCP 进程正常退出	4. MCP 工具（含错误路径）	489
+HOST-EXISTING-032	initialize 返回插件版本 2.8.0	4. MCP 工具（含错误路径）	494
+HOST-EXISTING-033	tools/list 含 6 个工具	4. MCP 工具（含错误路径）	496
+HOST-EXISTING-034	get_context_status 测得 60%	4. MCP 工具（含错误路径）	499
+HOST-EXISTING-035	get_context_status 状态 unhealthy	4. MCP 工具（含错误路径）	501
+HOST-EXISTING-036	get_context_status cwd 来自磁盘	4. MCP 工具（含错误路径）	502
+HOST-EXISTING-037	不存在的 session_id 直接报错	4. MCP 工具（含错误路径）	506
+HOST-EXISTING-038	get_relay_context 返回能力/指令	4. MCP 工具（含错误路径）	509
+HOST-EXISTING-039	接力包齐全时 dry-run 成功	4. MCP 工具（含错误路径）	514
+HOST-EXISTING-040	dry-run 回显能力/指令	4. MCP 工具（含错误路径）	515
+HOST-EXISTING-041	dry-run 回显工作线与接管意图	4. MCP 工具（含错误路径）	518
+HOST-EXISTING-042	dry-run 预览含复工判定	4. MCP 工具（含错误路径）	523
+HOST-EXISTING-043	缺两个章节时拒绝交班	4. MCP 工具（含错误路径）	527
+HOST-EXISTING-044	allow_missing_context 后放行并带警告	4. MCP 工具（含错误路径）	530
+HOST-EXISTING-045	defer_handoff 写入 skip_until	4. MCP 工具（含错误路径）	537
+HOST-EXISTING-046	dry-run 不改交班状态	4. MCP 工具（含错误路径）	540
+HOST-EXISTING-047	defer_handoff 状态已落盘	4. MCP 工具（含错误路径）	542
+HOST-EXISTING-048	查不到主会话来源时拒绝交班（fail-closed）	4. MCP 工具（含错误路径）	550
+HOST-EXISTING-049	过期的来源凭据不算数	4. MCP 工具（含错误路径）	558
+HOST-EXISTING-050	子代理发起的交班被拒绝（来源反查）	4. MCP 工具（含错误路径）	569
+HOST-EXISTING-051	有子代理运行中时拒绝交班	4. MCP 工具（含错误路径）	579
+HOST-EXISTING-052	有子代理运行中时拒绝暂停提醒	4. MCP 工具（含错误路径）	588
+HOST-EXISTING-053	主会话凭据齐全时放行（dry-run）	4. MCP 工具（含错误路径）	598
+HOST-EXISTING-054	多活动窗口时标记 ambiguous	5. 多窗口歧义与显式 id	613
+HOST-EXISTING-055	ambiguous 时候选列表非空	5. 多窗口歧义与显式 id	615
+HOST-EXISTING-056	多窗口歧义不返回选中目标	5. 多窗口歧义与显式 id	616
+HOST-EXISTING-057	未传 id 的交班被拒绝	5. 多窗口歧义与显式 id	619
+HOST-EXISTING-058	cwd 唯一时可按目录识别会话	5. 多窗口歧义与显式 id	622
+HOST-EXISTING-059	cwd 对应多个会话时标记 ambiguous	5. 多窗口歧义与显式 id	626
+HOST-EXISTING-060	同 cwd 歧义也不返回选中目标	5. 多窗口歧义与显式 id	628
+HOST-EXISTING-061	none 模式交班成功	6. launch=none 真实交班与消费文件	641
+HOST-EXISTING-062	none 返回交接文件路径	6. launch=none 真实交班与消费文件	642
+HOST-EXISTING-063	消费文件已写入	6. launch=none 真实交班与消费文件	644
+HOST-EXISTING-064	审计记录已写入	6. launch=none 真实交班与消费文件	645
+HOST-EXISTING-065	会话已标记 handed_off	6. launch=none 真实交班与消费文件	648
+HOST-EXISTING-066	交班记录有 method/to 字段	6. launch=none 真实交班与消费文件	649
+HOST-EXISTING-067	未消费文件会阻止下一次交班	6. launch=none 真实交班与消费文件	662
+HOST-EXISTING-068	无标记全新项目也注入目标与专属档案	7. 钩子：id 注入 / 提醒 / Stop / 压缩	673
+HOST-EXISTING-069	无标记全新项目超阈值 Stop 也拦截	7. 钩子：id 注入 / 提醒 / Stop / 压缩	676
+HOST-EXISTING-070	SessionStart 重置 id 下发标记	7. 钩子：id 注入 / 提醒 / Stop / 压缩	691
+HOST-EXISTING-071	首条用户消息注入 session_id	7. 钩子：id 注入 / 提醒 / Stop / 压缩	695
+HOST-EXISTING-072	首条用户消息包含自动生效指令与档案路径	7. 钩子：id 注入 / 提醒 / Stop / 压缩	696
+HOST-EXISTING-073	首条用户消息发出 60% 提醒	7. 钩子：id 注入 / 提醒 / Stop / 压缩	698
+HOST-EXISTING-074	cwd 未被事件 cwd 污染	7. 钩子：id 注入 / 提醒 / Stop / 压缩	702
+HOST-EXISTING-075	事件 cwd 只进 cwd_hint	7. 钩子：id 注入 / 提醒 / Stop / 压缩	705
+HOST-EXISTING-076	soft 提醒只发一次（已置位）	7. 钩子：id 注入 / 提醒 / Stop / 压缩	707
+HOST-EXISTING-077	第二次不再重复 soft 提醒	7. 钩子：id 注入 / 提醒 / Stop / 压缩	710
+HOST-EXISTING-078	defer 到期后恢复提醒	7. 钩子：id 注入 / 提醒 / Stop / 压缩	718
+HOST-EXISTING-079	defer 到期后 skip_until 清零	7. 钩子：id 注入 / 提醒 / Stop / 压缩	719
+HOST-EXISTING-080	Stop 在超阈值时阻断（exit 2）	7. 钩子：id 注入 / 提醒 / Stop / 压缩	722
+HOST-EXISTING-081	Stop 文案要求 defer_handoff	7. 钩子：id 注入 / 提醒 / Stop / 压缩	723
+HOST-EXISTING-082	enforce=once 时第二次 Stop 放行	7. 钩子：id 注入 / 提醒 / Stop / 压缩	727
+HOST-EXISTING-083	enforce=every-turn 首回合拦截	7. 钩子：id 注入 / 提醒 / Stop / 压缩	740
+HOST-EXISTING-084	enforce=every-turn 20 秒内不重复拦	7. 钩子：id 注入 / 提醒 / Stop / 压缩	741
+HOST-EXISTING-085	enforce=every-turn 20 秒后再次拦	7. 钩子：id 注入 / 提醒 / Stop / 压缩	742
+HOST-EXISTING-086	PostCompact 重置提醒与测量缓存	7. 钩子：id 注入 / 提醒 / Stop / 压缩	748
+HOST-EXISTING-087	PreCompact 记录 pending 并重置提醒	7. 钩子：id 注入 / 提醒 / Stop / 压缩	757
+HOST-EXISTING-088	SessionEnd 标记 ended	7. 钩子：id 注入 / 提醒 / Stop / 压缩	763
+HOST-EXISTING-089	用户再发消息会复活 ended 会话	7. 钩子：id 注入 / 提醒 / Stop / 压缩	769
+HOST-EXISTING-090	复活后重新注入 id	7. 钩子：id 注入 / 提醒 / Stop / 压缩	771
+HOST-EXISTING-091	同名子代理并发计数=2	7. 钩子：id 注入 / 提醒 / Stop / 压缩	782
+HOST-EXISTING-092	同名子代理停一个仍算运行中	7. 钩子：id 注入 / 提醒 / Stop / 压缩	788
+HOST-EXISTING-093	同名子代理全部停止后清除	7. 钩子：id 注入 / 提醒 / Stop / 压缩	794
+HOST-EXISTING-094	SubagentStart 记录运行标记	7. 钩子：id 注入 / 提醒 / Stop / 压缩	799
+HOST-EXISTING-095	子代理运行中 Stop 不拦截	7. 钩子：id 注入 / 提醒 / Stop / 压缩	802
+HOST-EXISTING-096	子代理运行中主窗口仍收到 id 提醒	7. 钩子：id 注入 / 提醒 / Stop / 压缩	804
+HOST-EXISTING-097	SubagentStop 清除运行标记	7. 钩子：id 注入 / 提醒 / Stop / 压缩	808
+HOST-EXISTING-098	子代理结束后 Stop 恢复拦截	7. 钩子：id 注入 / 提醒 / Stop / 压缩	811
+HOST-EXISTING-099	completed 终止证据清除运行显示	2.4b 子代理终止证据与残留回收	822
+HOST-EXISTING-100	completed 终止证据回收状态标记	2.4b 子代理终止证据与残留回收	824
+HOST-EXISTING-101	回收后主会话 dry-run 交班恢复	2.4b 子代理终止证据与残留回收	835
+HOST-EXISTING-102	cancelled 终止证据清除运行显示	2.4b 子代理终止证据与残留回收	845
+HOST-EXISTING-103	cancelled 终止证据回收状态标记	2.4b 子代理终止证据与残留回收	847
+HOST-EXISTING-104	异常退出终止证据清除运行显示	2.4b 子代理终止证据与残留回收	856
+HOST-EXISTING-105	异常退出终止证据回收状态标记	2.4b 子代理终止证据与残留回收	858
+HOST-EXISTING-106	同名缺失 Stop 的残留计数被安全回收	2.4b 子代理终止证据与残留回收	870
+HOST-EXISTING-107	残留回收后状态查询不再显示 coder	2.4b 子代理终止证据与残留回收	873
+HOST-EXISTING-108	后台真实运行不被启动回执误回收	2.4b 子代理终止证据与残留回收	883
+HOST-EXISTING-109	真实运行中的状态标记保留	2.4b 子代理终止证据与残留回收	885
+HOST-EXISTING-110	真实运行中仍拒绝主会话交班	2.4b 子代理终止证据与残留回收	891
+HOST-EXISTING-111	后台 completed 可凭 wire 终止证据回收	2.4b 子代理终止证据与残留回收	901
+HOST-EXISTING-112	后台完成后不保留过期计数	2.4b 子代理终止证据与残留回收	903
+HOST-EXISTING-113	无 wire 且无终止回执时保持阻断	2.4b 子代理终止证据与残留回收	910
+HOST-EXISTING-114	同名并发一个结束一个运行时仍阻断	2.4b 子代理终止证据与残留回收	924
+HOST-EXISTING-115	部分结束不清空其他运行标记	2.4b 子代理终止证据与残留回收	926
+HOST-EXISTING-116	损坏或不完整 wire 证据 fail-closed	2.4b 子代理终止证据与残留回收	937
+HOST-EXISTING-117	同时提供时优先记录真实 agentId	2.4b 子代理终止证据与残留回收	945
+HOST-EXISTING-118	真实 agentId 的 Start/Stop 正常配对清理	2.4b 子代理终止证据与残留回收	948
+HOST-EXISTING-119	刚完成的 wire 不再占用两分钟活跃窗口	2.4b 子代理终止证据与残留回收	953
+HOST-EXISTING-120	50% 首档发出短句编号通知	2.4b 子代理终止证据与残留回收	962
+HOST-EXISTING-121	通知包含明确工具与叫停出口	2.4b 子代理终止证据与残留回收	965
+HOST-EXISTING-122	通知不使用暴怒或指责类措辞	2.4b 子代理终止证据与残留回收	967
+HOST-EXISTING-123	同档 50% 不重复提醒	2.4b 子代理终止证据与残留回收	969
+HOST-EXISTING-124	54% 尚未跨档，不重复提醒	2.4b 子代理终止证据与残留回收	972
+HOST-EXISTING-125	55% 进入新档位再次提醒	2.4b 子代理终止证据与残留回收	975
+HOST-EXISTING-126	同档 55% 仍不重复提醒	2.4b 子代理终止证据与残留回收	977
+HOST-EXISTING-127	60% 再跨档并记录提醒次数	2.4b 子代理终止证据与残留回收	981
+HOST-EXISTING-128	用户叫停期间不发送分档提醒	2.4b 子代理终止证据与残留回收	986
+HOST-EXISTING-129	once 首档仍只拦截一次	2.4b 子代理终止证据与残留回收	995
+HOST-EXISTING-130	进入 +5% 档位后 once 升级为持续拦截	2.4b 子代理终止证据与残留回收	1001
+HOST-EXISTING-131	持续拦截仍有 20 秒防刷屏间隔	2.4b 子代理终止证据与残留回收	1002
+HOST-EXISTING-132	升级后间隔结束会再次拦截	2.4b 子代理终止证据与残留回收	1005
+HOST-EXISTING-133	两个子进程均无锁超时	8. 状态锁并发（2 进程 × 50 次）	1036
+HOST-EXISTING-134	100 次更新无丢失（counter=100）	8. 状态锁并发（2 进程 × 50 次）	1037
+HOST-EXISTING-135	api 启动成功	9. api 启动路径（假服务）	1095
+HOST-EXISTING-136	标题接力计数	9. api 启动路径（假服务）	1096
+HOST-EXISTING-137	40409 后去掉 workspace_id 重试	9. api 启动路径（假服务）	1099
+HOST-EXISTING-138	profile 继承完整 agent_config	9. api 启动路径（假服务）	1103
+HOST-EXISTING-139	prompt 携带交接正文与目标会话投递凭证	9. api 启动路径（假服务）	1107
+HOST-EXISTING-140	create 使用原生 cwd（与 workspace root 同格式）	9. api 启动路径（假服务）	1111
+HOST-EXISTING-141	鉴权头正确	9. api 启动路径（假服务）	1112
+HOST-EXISTING-142	超过 2MB 自动轮转到 monitor.log.1	10. 日志轮转与状态备份	1126
+HOST-EXISTING-143	state.json.bak 已生成	10. 日志轮转与状态备份	1127
+HOST-EXISTING-144	体量：小档案三档均 ok	11. 体量闸（2.3.0）	1142
+HOST-EXISTING-145	体量：看板超 ok 判 warn	11. 体量闸（2.3.0）	1148
+HOST-EXISTING-146	体量：档案超上限判 err	11. 体量闸（2.3.0）	1153
+HOST-EXISTING-147	体量：err 时给出瘦身建议	11. 体量闸（2.3.0）	1154
+HOST-EXISTING-148	体量：接力包超 ok 判 warn	11. 体量闸（2.3.0）	1158
+HOST-EXISTING-149	体量：日志轮转只留最近 6 条	11. 体量闸（2.3.0）	1168
+HOST-EXISTING-150	体量：轮转把老日志交出来	11. 体量闸（2.3.0）	1169
+HOST-EXISTING-151	体量：轮转保留后续章节	11. 体量闸（2.3.0）	1170
+HOST-EXISTING-152	体量：日志不足 6 条不轮转	11. 体量闸（2.3.0）	1173
+HOST-EXISTING-153	production 但缺接管意图必须等待用户	12. 生效、模板与门禁负样本	1183
+HOST-EXISTING-154	原样模板不识别为 production+continue	12. 生效、模板与门禁负样本	1194
+HOST-EXISTING-155	原样模板的能力与用户指令仍判缺失	12. 生效、模板与门禁负样本	1196
+HOST-EXISTING-156	长章节中的待确认标记仍判缺失	12. 生效、模板与门禁负样本	1198
+HOST-EXISTING-157	项目子目录向上识别启用根	12. 生效、模板与门禁负样本	1202
+HOST-EXISTING-158	无档案无 enabled 的全新项目默认生效	12. 生效、模板与门禁负样本	1203
+HOST-EXISTING-159	配置损坏时 fail-closed 而非恢复 api 默认值	12. 生效、模板与门禁负样本	1212
+HOST-EXISTING-160	状态损坏时从有效备份恢复而不是清空	12. 生效、模板与门禁负样本	1220
+HOST-EXISTING-161	存活进程的旧锁不得被抢	12. 生效、模板与门禁负样本	1229
+HOST-EXISTING-162	非持有者不得删除锁	12. 生效、模板与门禁负样本	1231
+HOST-EXISTING-163	崩溃进程的旧锁可恢复	12. 生效、模板与门禁负样本	1236
+HOST-EXISTING-164	持有者可正常释放自己的锁	12. 生效、模板与门禁负样本	1238
+HOST-EXISTING-165	工作线强制闸独立于 context 开关和豁免参数	12. 生效、模板与门禁负样本	1245
+HOST-EXISTING-166	dry-run 凭据不得授权真实交班	12. 生效、模板与门禁负样本	1254
+HOST-EXISTING-167	无档案无 enabled 的项目可直接真实交班	12. 生效、模板与门禁负样本	1264
+HOST-EXISTING-168	无标记项目交班时才创建 .lighthouse 审计目录	12. 生效、模板与门禁负样本	1267
+HOST-EXISTING-169	disabled 标记覆盖全局默认并继承到子目录	12. 生效、模板与门禁负样本	1276
+HOST-EXISTING-170	disabled 项目不注入自动生效指令	12. 生效、模板与门禁负样本	1279
+HOST-EXISTING-171	disabled 项目 Stop 不拦截	12. 生效、模板与门禁负样本	1281
+HOST-EXISTING-172	disabled 项目真实交班被拒绝	12. 生效、模板与门禁负样本	1290
+HOST-EXISTING-173	disabled 项目不产生交接文件或审计记录	12. 生效、模板与门禁负样本	1291
+HOST-EXISTING-174	excluded_paths 明确排除目录及其子目录	12. 生效、模板与门禁负样本	1299
+HOST-EXISTING-175	排除目录不注入自动生效指令	12. 生效、模板与门禁负样本	1302
+HOST-EXISTING-176	excluded_paths 相对路径不会被静默忽略	12. 生效、模板与门禁负样本	1306
+HOST-EXISTING-177	同项目两个新会话默认获得不同目标档案	13. 同项目多目标、目标识别与档案隔离	1322
+HOST-EXISTING-178	默认目标档案不指向共享根档案	13. 同项目多目标、目标识别与档案隔离	1325
+HOST-EXISTING-179	同项目会话可用默认 goal_id 精确识别	13. 同项目多目标、目标识别与档案隔离	1339
+HOST-EXISTING-180	同项目 cwd 查询只给候选不擅自选中	13. 同项目多目标、目标识别与档案隔离	1341
+HOST-EXISTING-181	两个默认目标各自读取独立档案	13. 同项目多目标、目标识别与档案隔离	1344
+HOST-EXISTING-182	仅凭同项目 cwd 读取档案会拒绝猜测	13. 同项目多目标、目标识别与档案隔离	1346
+HOST-EXISTING-183	目标甲真实交班成功并携带目标身份	13. 同项目多目标、目标识别与档案隔离	1371
+HOST-EXISTING-184	消费文件绑定交接ID与目标ID	13. 同项目多目标、目标识别与档案隔离	1375
+HOST-EXISTING-185	目标乙真实交班成功且不复用甲身份	13. 同项目多目标、目标识别与档案隔离	1383
+HOST-EXISTING-186	goal_A 读取自己的档案	13. 同项目多目标、目标识别与档案隔离	1396
+HOST-EXISTING-187	goal_B 读取自己的档案	13. 同项目多目标、目标识别与档案隔离	1398
+HOST-EXISTING-188	监视状态列出两个独立目标	13. 同项目多目标、目标识别与档案隔离	1400
+HOST-EXISTING-189	来源会话与交接记录均保留目标绑定	13. 同项目多目标、目标识别与档案隔离	1402
+HOST-EXISTING-190	显式汇合既有目标时使用该目标而非当前会话档案	13. 同项目多目标、目标识别与档案隔离	1417
+HOST-EXISTING-191	显式新建目标不会继承当前会话或共享根档案	13. 同项目多目标、目标识别与档案隔离	1429
+HOST-EXISTING-192	目标档案 slug 相似时也由哈希防碰撞	13. 同项目多目标、目标识别与档案隔离	1432
+HOST-EXISTING-193	目标禁止跨项目串接	13. 同项目多目标、目标识别与档案隔离	1439
+HOST-EXISTING-194	目标档案禁止逃出项目目录	13. 同项目多目标、目标识别与档案隔离	1442
+HOST-EXISTING-195	create 响应丢失时不重复创建	14. API 异常、断连防重放与目标预注册	1540
+HOST-EXISTING-196	prompt HTTP 500 不会被当成成功	14. API 异常、断连防重放与目标预注册	1542
+HOST-EXISTING-197	prompt 空 204 不会被当成已接受	14. API 异常、断连防重放与目标预注册	1544
+HOST-EXISTING-198	profile 500 不静默降级为仅 model	14. API 异常、断连防重放与目标预注册	1547
+HOST-EXISTING-199	profile 明确字段错误才降级且给警告	14. API 异常、断连防重放与目标预注册	1551
+HOST-EXISTING-200	prompt 结果不明时不重复投递	14. API 异常、断连防重放与目标预注册	1554
+HOST-EXISTING-201	断连后按交接ID核实可避免重复投递	14. API 异常、断连防重放与目标预注册	1557
+HOST-EXISTING-202	API 交接成功并返回目标身份	14. API 异常、断连防重放与目标预注册	1591
+HOST-EXISTING-203	create 后已注册目标会话及目标ID	14. API 异常、断连防重放与目标预注册	1594
+HOST-EXISTING-204	API 新目标与接力会话继承同一独立档案	14. API 异常、断连防重放与目标预注册	1598
+HOST-EXISTING-205	审计记录准确标记 delivered 与目标会话	14. API 异常、断连防重放与目标预注册	1602
+HOST-EXISTING-206	实际 prompt 含本窗口 session_id 与交接ID	14. API 异常、断连防重放与目标预注册	1605
+HOST-EXISTING-207	无钩子/无 wire 时仍能按 goal_id 找到新会话	14. API 异常、断连防重放与目标预注册	1609
+HOST-EXISTING-208	--real 在空 HOME 下也不创建目录/状态文件	15. 真实环境检查的文件系统只读性	1625
+HOST-EXISTING-209	(a) 旧测量被识别为不新鲜	16. 测量过期/失效不得判健康	1654
+HOST-EXISTING-210	(a) 旧的 10% 不构成健康	16. 测量过期/失效不得判健康	1656
+HOST-EXISTING-211	(a) 会话仅空闲时不报“在推进却失效”	16. 测量过期/失效不得判健康	1658
+HOST-EXISTING-212	(a) get_context_status 不返回 healthy=true	16. 测量过期/失效不得判健康	1671
+HOST-EXISTING-213	(a) 过期状态标记为 stale*	16. 测量过期/失效不得判健康	1673
+HOST-EXISTING-214	(a) 提示不再自称“上下文健康”	16. 测量过期/失效不得判健康	1675
+HOST-EXISTING-215	(a) 返回诊断：测量年龄/来源/原因	16. 测量过期/失效不得判健康	1677
+HOST-EXISTING-216	(b) 新增事件未带来新测量时明确标记测量不可得	16. 测量过期/失效不得判健康	1688
+HOST-EXISTING-217	(b) 该情形标记为复用缓存 from_cache	16. 测量过期/失效不得判健康	1690
+HOST-EXISTING-218	(b) 仍不得 fresh	16. 测量过期/失效不得判健康	1691
+HOST-EXISTING-219	(c) 新测量恢复 fresh 且取到新值	16. 测量过期/失效不得判健康	1698
+HOST-EXISTING-220	(c) 来源标明 turn_recorded	16. 测量过期/失效不得判健康	1700
+HOST-EXISTING-221	(c) 恢复后 status=healthy 且 healthy=true	16. 测量过期/失效不得判健康	1709
+HOST-EXISTING-222	(d) 交替读取各自取到本会话值	16. 测量过期/失效不得判健康	1718
+HOST-EXISTING-223	(d) 缓存带 session_id 绑定	16. 测量过期/失效不得判健康	1721
+HOST-EXISTING-224	(d) 跨会话复用旧缓存被识别并作废	16. 测量过期/失效不得判健康	1727
+HOST-EXISTING-225	(e) 未知上限不伪造 pct	16. 测量过期/失效不得判健康	1746
+HOST-EXISTING-226	(e) usage.record 也能取到测量值	16. 测量过期/失效不得判健康	1748
+HOST-EXISTING-227	(f) 测量失效且会话在推进 → 主动提醒收拢交班	16. 测量过期/失效不得判健康	1778
+HOST-EXISTING-228	(f) 失效超过拦截时限 → Stop 在安全点被阻止	16. 测量过期/失效不得判健康	1782
+HOST-EXISTING-229	(g) 闲置会话的过期测量不主动骚扰	16. 测量过期/失效不得判健康	1804
+HOST-EXISTING-230	(g) 闲置会话不因过期被 Stop 拦截	16. 测量过期/失效不得判健康	1807
+HOST-EXISTING-231	子项目尚无档案时沿用父项目根	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1833
+HOST-EXISTING-232	后出现子项目档案时默认目标自动迁移且不抛错	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1841
+HOST-EXISTING-233	其他活动会话共享目标时禁止自动迁移	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1859
+HOST-EXISTING-234	普通无标记后代目录不得自动迁移项目根	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1875
+HOST-EXISTING-235	get_relay_context 自动收敛旧父根而非误报跨项目	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1888
+HOST-EXISTING-236	显式项目内档案允许当前目标从父根迁入子根	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1908
+HOST-EXISTING-237	嵌套根迁移 dry-run 不改正式目标状态	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1911
+HOST-EXISTING-238	显式嵌套迁移支持相对 goal_archive	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1916
+HOST-EXISTING-239	目标注册冲突不得让超阈值 Stop 失效	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1935
+HOST-EXISTING-240	冲突夹具确实产生注册异常且 Stop 可见异常	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1937
+HOST-EXISTING-241	注册冲突下 SubagentStart 仍记录运行标记	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1940
+HOST-EXISTING-242	注册冲突下 SubagentStop 仍清除运行标记	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1942
+HOST-EXISTING-243	注册冲突不阻止 handed_off 旧窗口复活与提醒	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1945
+HOST-EXISTING-244	注册冲突不阻止 ended 旧窗口复活	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1949
+HOST-EXISTING-245	已有模型缓存后改选 B 且无新 token 时仍取最新 B	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1959
+HOST-EXISTING-246	profile.bind 与 usage.model 不同时按事件位置取最新	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1964
+HOST-EXISTING-247	剪贴板不可用时回执不得声称已复制	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	1977
+HOST-EXISTING-248	人工新窗口可凭真实交接ID继承既有目标	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	2003
+HOST-EXISTING-249	人工接管后来源窗口收拢且审计降级可见	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	2008
+HOST-EXISTING-250	伪造交接ID不能绑定或继承目标	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	2019
+HOST-EXISTING-251	两个交接并发争用同一人工窗口时仅一个成功	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	2054
+HOST-EXISTING-252	人工绑定不得覆盖已有实质默认目标档案	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	2075
+HOST-EXISTING-253	默认目标档案读取异常时拒绝绑定而非当作不存在	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	2094
+HOST-EXISTING-254	主会话凭据短暂延迟落盘时有界等待后放行	17. 嵌套根事故：嵌套项目根、真实回执与人工接力	2124
+HOST-EXISTING-255	agent_config 缺失时 dry-run 从 wire 核验实际模型且不建窗	18. API 有效模型、dry-run 预检与失败身份回滚	2282
+HOST-EXISTING-256	agent_config 缺失不再阻断已知实际模型的 API 交班	18. API 有效模型、dry-run 预检与失败身份回滚	2288
+HOST-EXISTING-257	wire 也无模型时 dry-run 明确拒绝而非假绿灯	18. API 有效模型、dry-run 预检与失败身份回滚	2300
+HOST-EXISTING-258	正式预检失败留下 not_created 审计且不改来源目标	18. API 有效模型、dry-run 预检与失败身份回滚	2307
+HOST-EXISTING-259	新版正式预检失败记录可直接用于人工目标绑定	18. API 有效模型、dry-run 预检与失败身份回滚	2318
+HOST-EXISTING-260	创建前失败后恢复来源会话全部目标字段	18. API 有效模型、dry-run 预检与失败身份回滚	2338
+HOST-EXISTING-261	明确创建拒绝记录为 not_created 而非结果不明	18. API 有效模型、dry-run 预检与失败身份回滚	2346
+HOST-EXISTING-262	创建后失败仍恢复来源目标且保留目标会话注册	18. API 有效模型、dry-run 预检与失败身份回滚	2359
+HOST-EXISTING-263	创建后失败明确标记 needs_recovery	18. API 有效模型、dry-run 预检与失败身份回滚	2365
+HOST-EXISTING-264	HTTP500业务错误/HTTP200业务错误 不得误标 not_created	18. API 有效模型、dry-run 预检与失败身份回滚	2379
+HOST-EXISTING-265	审计记录删除不得阻断来源身份回滚	18. API 有效模型、dry-run 预检与失败身份回滚	2393
+HOST-EXISTING-266	旧窗在创建期间复活后失败仍恢复目标字段	18. API 有效模型、dry-run 预检与失败身份回滚	2407
+HOST-EXISTING-267	晚到失败回滚不得覆盖并发目标更新	18. API 有效模型、dry-run 预检与失败身份回滚	2421
+HOST-EXISTING-268	创建后注册证据缺失时如实报告且仍恢复来源	18. API 有效模型、dry-run 预检与失败身份回滚	2435
+HOST-EXISTING-269	完整 MCP create 断连后来源恢复且记录 unknown	18. API 有效模型、dry-run 预检与失败身份回滚	2455
+HOST-EXISTING-270	完整 MCP prompt 断连后来源恢复且目标注册保留	18. API 有效模型、dry-run 预检与失败身份回滚	2461
+HOST-EXISTING-271	H2 较新成功交接收拢来源后 H1 迟到失败不得复活旧窗	18. API 有效模型、dry-run 预检与失败身份回滚	2496
+HOST-EXISTING-272	H1 迟到回滚不影响 H2 目标与目标会话注册	18. API 有效模型、dry-run 预检与失败身份回滚	2501
+HOST-EXISTING-273	双失败反向回滚恢复最初目标而非失败 H1 快照	18. API 有效模型、dry-run 预检与失败身份回滚	2531
+HOST-EXISTING-274	双失败后 G1/G2 新目标注册均清理且交接保留失败审计	18. API 有效模型、dry-run 预检与失败身份回滚	2537
