@@ -17,7 +17,7 @@ description: 按需补建或修复当前目标的灯塔档案；不是项目启�
    - 五 进度日志：写第一条（注明日期与代笔模型）；
    - 七 本项目所需能力：列出本项目需要的插件 / Skill / MCP（灯塔插件本身不列），逐项写用途、来源、如何验证已加载。**不确定就问用户**；若用户暂时不在，写 `⚠ 待用户确认：本项目所需插件/Skill/MCP`（不要留空，空会被交班门禁判为缺失）；
    - 八 用户长期指令与阶段目标：阶段目标、完成到什么程度暂停、交付节奏、禁止事项、等待拍板事项。不确定同样写 `⚠ 待用户确认：…`。
-   - 九 当前工作线（2.2）：本轮是 `production`（项目生产）还是 `toolchain`（技能/插件/脚本）/`maintenance`/`research`；接管意图 `continue`/`await_user`/…；上一窗口改了什么对象、新窗口第一动作、本轮禁止事项。**工具链改进线一律 `await_user`**——新窗口只汇报、问用户，不得按「下一步」开工。
+   - 九 当前工作线（2.2）：本轮是 `production`（项目生产）还是 `toolchain`（技能/插件/脚本）/`maintenance`/`research`；接管意图 `continue`/`await_user`/…；上一窗口改了什么对象、新窗口第一动作、本轮禁止事项。**工作线只定允许域**：`work_line` 填 production/toolchain/maintenance/research/mixed（`toolchain` 不写小说正文）；续行看插件 `resume_decision`（优先级：本轮用户消息授权 > 生效持续指令 > `handoff_intent` > 保守默认，无授权非 production+continue 时先验签、汇报、确认），并保留工作线/接管意图标签供插件解析。
 3. 不创建 `.lighthouse/enabled`，也不为了启用协议修改 `AGENTS.md`。若当前目录存在 `.lighthouse/disabled` 或命中 `excluded_paths`，向用户说明它已被显式排除；不要擅自删除标记或修改排除配置。
 4. 向用户报告已创建/更新了哪些文件，并提醒：
    - 跨窗口长任务期间遵守八条硬纪律（见插件 SYSTEM.md）；
