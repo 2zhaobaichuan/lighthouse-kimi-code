@@ -1,0 +1,754 @@
+mod support;
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+use support::{MCP_BIN, TempHome, response_code, response_message};
+
+fn expected_tools() -> Value {
+    let sw_desc = lh_core::copy::SWITCH_TOOL_DESC;
+    let wl_desc = lh_core::copy::SWITCH_WORK_LINE_DESC;
+    let hi_desc = lh_core::copy::SWITCH_HANDOFF_INTENT_DESC;
+    let os_desc = lh_core::copy::SWITCH_ALLOW_OVERSIZE_DESC;
+    let cont_desc = lh_core::copy::CONTINUATION_TOOL_DESC;
+    let cont_q_desc = lh_core::copy::CONTINUATION_SOURCE_QUOTE_DESC;
+    json!([
+      {
+        "name": "get_context_status",
+        "description": "查看上下文健康状态。多窗口并存时强烈建议传本窗口 session_id（首条用户消息/提醒里会给出）；不传且存在多个活动窗口时结果会标记 ambiguous。测量不到会返回 status=unknown（不会谎报健康）；模型上限未知时返回 status=unknown_limit 且不按百分比告警。subagents_running 列出本会话正在运行的子代理（2.4）。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "type": "string",
+              "description": "本窗口的会话ID（如 session_xxx）。多窗口时必传，避免看到/操作别的窗口。"
+            },
+            "cwd": {
+              "type": "string",
+              "description": "项目目录绝对路径（可选）：没有 session_id 时，按项目目录匹配活动会话（要求唯一）。"
+            },
+            "goal_id": {
+              "type": "string",
+              "description": "目标ID（可选）：同项目多会话时按目标精确识别；同一目标有多个活动窗口仍会返回歧义。"
+            }
+          }
+        }
+      },
+      {
+        "name": "get_monitor_state",
+        "description": "查看换窗助手内部状态：当前监视窗口、活动窗口、阈值、enforce、交班历史（含目标会话 id）、状态/日志文件与日志大小。",
+        "inputSchema": { "type": "object", "properties": {} }
+      },
+      {
+        "name": "get_relay_context",
+        "description": "读取项目的接力上下文：接手必读.md 里的「本项目所需能力（插件/Skill/MCP）」「用户长期指令与阶段目标」「下一步」「待拍板」，以及本机可用 MCP/插件/Skill 清单。交班前先调用它，把所需能力与用户长期指令原样传给 request_window_switch；缺项先问用户。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session_id": { "type": "string", "description": "本窗口会话ID；不传则用当前窗口。" },
+            "goal_id": { "type": "string", "description": "目标ID（可选，优先于 session_id/cwd）：读取该目标自己的项目根与档案。" },
+            "cwd": { "type": "string", "description": "项目目录绝对路径（可选）：仅在能匹配唯一活动目标时使用；多候选会拒绝猜读。" }
+          }
+        }
+      },
+      {
+        "name": "adopt_handoff",
+        "description": "人工接力新窗口用真实 handoff_id 绑定既有目标：核对主会话调用、当前项目、目标ID与交接状态后，把当前会话与交接记录关联。用于 cli/none 消费文件，或 API 明确未创建目标会话后的人工兜底；不会执行交接文件、不会重放创建请求。子代理调用、伪造ID、跨项目或结果不明的交接一律拒绝。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session_id": { "type": "string", "description": "人工接力新窗口自己的 session_id；必传。" },
+            "handoff_id": { "type": "string", "description": "正式交接记录中的 handoff_id；不要使用 dry-run ID。" },
+            "goal_id": { "type": "string", "description": "可选核对：人工接力包声明的目标ID，必须与交接记录一致。" }
+          },
+          "required": ["session_id", "handoff_id"]
+        }
+      },
+      {
+        "name": "defer_handoff",
+        "description": "用户明确叫停换窗时调用：暂停本窗口的换窗提醒 N 分钟（默认 60，最大 1440）。只写一句话“不换窗”不会生效，必须调用本工具。**仅主会话可用（2.4）**：子代理调用、或本会话有子代理正在运行时，一律拒绝。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session_id": { "type": "string", "description": "本窗口会话ID；必传（任何窗口都不做 current 兜底）。" },
+            "reason": { "type": "string", "description": "用户叫停的原因（写进状态与日志）。" },
+            "minutes": { "type": "number", "description": "暂停分钟数，默认 60，范围 1-1440。" }
+          },
+          "required": ["session_id"]
+        }
+      },
+      {
+        "name": "request_window_switch",
+        "description": sw_desc,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "handoff_prompt": {
+              "type": "string",
+              "description": "上一窗口交接正文：当前进度、下一步、关键文件绝对路径、坑与注意事项。"
+            },
+            "session_id": {
+              "type": "string",
+              "description": "本窗口会话ID（首条用户消息/提醒里会给出）。必传，否则拒绝交班。"
+            },
+            "goal_id": {
+              "type": "string",
+              "description": "目标ID：缺省沿用当前会话目标；同一目标的接力窗口必须一致。填写既有目标可显式汇合，但禁止跨项目。"
+            },
+            "goal_title": {
+              "type": "string",
+              "description": "目标名称：用于同项目多会话候选列表与新会话标题；应能区分互不相关的工作。"
+            },
+            "goal_objective": {
+              "type": "string",
+              "description": "目标说明：本目标要完成什么、完成边界是什么；不改变用户长期指令。"
+            },
+            "goal_archive": {
+              "type": "string",
+              "description": "目标档案（可选）：项目目录内的 Markdown 路径或相对路径。缺省用当前目标绑定档案；新目标自动分配 .lighthouse/goals/ 独立档案；显式切换目标时不带当前会话档案。"
+            },
+            "required_capabilities": {
+              "type": "string",
+              "description": "本项目所需能力（插件/Skill/MCP，灯塔除外）的 Markdown 列表；缺省时自动读接手必读.md 对应章节。"
+            },
+            "user_directives": {
+              "type": "string",
+              "description": "用户长期指令与阶段目标（完成到什么程度暂停、交付节奏、禁止事项）的 Markdown 列表；缺省时自动读档案。"
+            },
+            "work_line": {
+              "type": "string",
+              "enum": ["production", "toolchain", "maintenance", "research", "mixed"],
+              "description": wl_desc
+            },
+            "handoff_intent": {
+              "type": "string",
+              "enum": ["continue", "await_user", "await_decision", "closed"],
+              "description": hi_desc
+            },
+            "changed_scope": {
+              "type": "string",
+              "description": "上一窗口改动的对象范围，例如「技能本体（condense-novel-engine），项目文件零改动」——防止新窗口把\"工具链改了\"误当\"项目已达新标准\"。"
+            },
+            "next_action": {
+              "type": "string",
+              "description": "新窗口第一动作（一句话），例如「向用户汇报技能改进情况，并问还有没有其他需求」。"
+            },
+            "do_not": {
+              "type": "string",
+              "description": "禁止事项 Markdown 列表（本窗口交接专用的硬禁止），例如「不得执行小说项目生产」「不得按档案下一步顺推」。"
+            },
+            "allow_missing_context": {
+              "type": "boolean",
+              "description": "确实没有所需能力/用户长期指令时传 true；接力包会带 ⚠ 让新窗口先向用户确认。"
+            },
+            "allow_oversize": {
+              "type": "boolean",
+              "description": os_desc
+            },
+            "expected_current_handoff_id": {
+              "type": "string",
+              "description": "当前 head 的 handoff_id（R06）：同一会话同一目标复活后再次正式交班必须传入，且必须等于当前 head；缺失或与当前 head 不符时拒绝正式交班。dry-run 不要求。"
+            },
+            "state_manifest": {
+              "type": ["object", "null"],
+              "description": "状态胶囊 capsule envelope（R11/R12，可选）：提供时校验必需字段与 manifest_path/manifest_sha256 复算、goal_id/generation/parent_handoff_id 匹配；通过后原样落盘 state_manifest，并在响应返回派生 capsule_status。缺失或 null 走 legacy 路径（legacy_unverified=true）。"
+            },
+            "dry_run": {
+              "type": "boolean",
+              "description": "true 时校验并预览（含目录/配对/接力包；api 还共享正式建窗的服务、来源会话与有效模型只读预检），不写交接文件、不改交班状态或目标绑定、不建会话/窗口；可能回收已终止子代理标记、写日志，并尝试写剪贴板且如实返回结果。"
+            },
+            "user_message_authorizes_continue": {
+              "type": "boolean",
+              "description": "可选，缺省 false：本轮用户消息是否明确授权新窗口继续（语义真伪由调用方模型判断，插件只验结构与 user_continue_quote 非空 ≤500 字）；true 时 resume_decision.basis=user_message 优先于持续指令。"
+            },
+            "user_continue_quote": {
+              "type": "string",
+              "description": "可选，≤500 字：本轮用户授权继续的原话引用；user_message_authorizes_continue=true 时必填（缺失/空/超长则入参错误、不生成接力包）；插件不做关键词判定。"
+            }
+          },
+          "required": ["handoff_prompt", "session_id"]
+        }
+      },
+      {
+        "name": "record_intent_review",
+        "description": "ICG 意图闸与补全评审：校验分类/6 缺口码闭集（含补全确认 G-CONFIRM）/约束引用/假设/任务与模式真值表；preserved_verbatim 与 mode_action 的 source_quote 做真实用户消息机械子串核验（不做自然语言语义分类），mode_action 切模式另需主会话调用凭据。返回 ok/gate/rejected_reason/asks_remaining/must_ask_before/audit_file。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session_id": { "type": "string", "description": "本窗口会话ID；必传。" },
+            "classification": {
+              "type": "string",
+              "enum": ["complete", "material_gap", "error", "conflict", "overreach"],
+              "description": "意图分类：需求完整／有实质缺口／要求错误／冲突／越权。"
+            },
+            "gaps": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "code": { "type": "string", "enum": ["G-TARGET", "G-SCOPE", "G-CONFIRM", "G-IRREV", "G-CONFLICT", "G-PERM"] },
+                  "detail": { "type": "string" }
+                }
+              },
+              "description": "缺口码闭集（G-TARGET/G-SCOPE/G-CONFIRM/G-IRREV/G-CONFLICT/G-PERM）：G-TARGET/G-SCOPE 占询问预算；G-CONFIRM 为补全版待确认（不占 G-TARGET/G-SCOPE 询问预算）；G-IRREV 仅指高风险不可逆或外部动作（不可逆删除/清空重要数据、外部推送/发布/上传、花钱、凭据越权写入、正式接入或不可轻易回滚的系统变更，普通源码/文档文件编辑不算 G-IRREV），G-CONFLICT 约束互斥，G-PERM 超出授权写集。"
+            },
+            "explicit_constraints": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "id": { "type": "string" }, "text": { "type": "string" } }
+              },
+              "description": "显式约束（可为空）。"
+            },
+            "preserved_verbatim": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "constraint_id": { "type": "string" }, "verbatim": { "type": "string" } }
+              },
+              "description": "逐字保留片段，每条 verbatim 须非空白且为真实用户消息子串。"
+            },
+            "assumptions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "text": { "type": "string" },
+                  "basis": { "type": "string" },
+                  "impact_if_wrong": { "type": "string" }
+                }
+              },
+              "description": "补全假设（每条须有 basis 与 impact_if_wrong）。"
+            },
+            "tasks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "text": { "type": "string" },
+                  "acceptance": { "type": "array", "items": { "type": "string" } },
+                  "constraints": { "type": "array", "items": { "type": "string" } }
+                }
+              },
+              "description": "任务与完成判据。"
+            },
+            "mode_action": {
+              "type": "string",
+              "enum": ["self_fill", "ask"],
+              "description": "仅用户明确说不暂停/恢复询问时使用；省略不改模式；off 不能经此开启。"
+            },
+            "source_quote": {
+              "type": "string",
+              "description": "mode_action 时必填真实用户原话引用 ≤500 字，插件做 wire 原话子串核验与主会话凭据核验。"
+            },
+            "scope": { "type": "string", "enum": ["session", "global"], "description": "模式作用域 session|global，仅 mode_action 非空时生效；单独传 scope 会被拒绝；省略时取 intent_gate_scope_default。" },
+            "decision": { "type": "string", "enum": ["ask", "continue", "stop"], "description": "决策：问用户／继续／停下。" }
+          },
+          "required": ["session_id", "classification", "decision"]
+        }
+      },
+      {
+        "name": "declare_write_scope",
+        "description": "三级授权写集声明：limits 只可收紧、task_id 由插件签发、extend_of 追加须落在已有声明父域内且给 reason，并计算 vcs_clean/backup_verified/unavailable 三态；开新任务或恢复 strict 须附 user_quote 通过真实用户消息原话核验；在已声明 scope 内对任务直接相关代码可主动重构/清理/修 bug。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session_id": { "type": "string", "description": "本窗口会话ID；必传。" },
+            "task_id": { "type": ["string", "null"], "description": "首次省略；后续复用插件回显值，不得传入新值。" },
+            "new_task_approved_by_user": { "type": "boolean", "description": "仅当用户显式批准开新任务时 true。" },
+            "restore_enforcement": { "type": "boolean", "description": "true 时须附 user_quote 通过原话核验才将 downgraded_advisory 恢复为 false；本次 vcs_state 为 unavailable 时保持安全降级不恢复 false。" },
+            "user_quote": { "type": ["string", "null"], "description": "开新任务（new_task_approved_by_user=true）、restore_enforcement=true 或 paths 含项目外路径时必填，须为真实用户消息子串（原话核验，非仅审计）。" },
+            "paths": { "type": "array", "items": { "type": "string" }, "description": "项目内相对路径或绝对路径（目录以 / 结尾；自动归一为规范写集路径）；含项目外路径须附真 user_quote 授权。" },
+            "extend_of": { "type": ["string", "null"], "description": "追加到已有 scope_id。" },
+            "reason": { "type": ["string", "null"], "description": "extend_of 必填的追加理由。" },
+            "limits": {
+              "type": "object",
+              "properties": {
+                "max_files": { "type": "integer" },
+                "max_loc": { "type": "integer" },
+                "task_total_files": { "type": "integer" },
+                "task_total_loc": { "type": "integer" },
+                "max_scope_extensions": { "type": "integer" }
+              },
+              "description": "只能收紧，不得超过配置值。"
+            }
+          },
+          "required": ["session_id", "paths"]
+        }
+      },
+      {
+        "name": "begin_write_batch",
+        "description": "写入前申报本批 estimated_files/estimated_loc/paths（具体文件）与 purpose，校验批序号、每批与任务累计硬闸、扩展计数、估计下界、purpose 与 autonomy 三开关（cleanup/refactor/bugfix）联动及 delete_confirmation_quote 原话核验；存在未结清 task_total_exceeded（未通过改报正确实际值结清或真用户 user_quote 确认原超支批）时拒开新批（9c），结清对应批后自动恢复。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session_id": { "type": "string" },
+            "task_id": { "type": "string" },
+            "scope_id": { "type": "string" },
+            "batch_index": { "type": "integer" },
+            "estimated_files": { "type": "integer" },
+            "estimated_loc": { "type": "integer" },
+            "paths": { "type": "array", "items": { "type": "string" } },
+            "purpose": { "type": "string", "enum": ["task_product", "refactor", "cleanup", "bugfix"], "default": "task_product", "description": "批次目的，默认 task_product；cleanup/refactor/bugfix 须对应 autonomy 开关为 true 才放行。" },
+            "delete_confirmation_quote": { "type": ["string", "null"], "description": "删除确认用户原话，经原话核验后放行本批 paths 内非临时删除。" },
+            "reason": { "type": ["string", "null"], "description": "可选，仅审计。" }
+          },
+          "required": ["session_id", "task_id", "scope_id", "batch_index", "estimated_files", "estimated_loc", "paths"]
+        }
+      },
+      {
+        "name": "record_scope_evidence",
+        "description": "按实际回填记录某批改了什么（files_changed/loc_changed）与测试是否通过；无 pass 测试且未获用户豁免则降 C 级询问；user_waived_test 仅限 task_product 且 user_quote 原话核验通过；实际累计超 task_total_* 须改报正确值或附真 user_quote 确认，对应批成功 settle 后 task_total_exceeded 自动收敛 resolved；loc_deviation 记为 resolved:true 已确认信息项并在返回 violations 列出 detail；estimate_exceeded 保留估计偏差状态记录但不触发 Stop/9c/降级。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session_id": { "type": "string" },
+            "task_id": { "type": "string" },
+            "batch_id": { "type": "string" },
+            "files_changed": { "type": "array", "items": { "type": "string" } },
+            "loc_changed": { "type": "integer" },
+            "tests": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": { "type": "string" },
+                  "result": { "type": "string", "enum": ["pass", "fail", "missing"] },
+                  "command": { "type": "string" }
+                }
+              }
+            },
+            "user_waived_test": { "type": "boolean", "description": "仅 purpose=task_product 的任务产物批次可豁免，且须 user_quote 通过原话核验。" },
+            "user_quote": { "type": ["string", "null"], "description": "豁免测试或实际超 task_total_* 时的 C 级用户确认原话，做真实用户消息子串核验。" }
+          },
+          "required": ["session_id", "task_id", "batch_id", "files_changed", "loc_changed", "tests"]
+        }
+      },
+      {
+        "name": "record_task_induction",
+        "description": "自然语言归纳结构校验：去重/不吞句/约束引用/acceptance 非空/blocking 缺口带码；成功写审计与 induction 六字段，同 hash 不重复落全文。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session_id": { "type": "string" },
+            "verbatim_items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "text": { "type": "string" },
+                  "duplicate_of": { "type": ["string", "null"] }
+                }
+              }
+            },
+            "explicit_constraints": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "id": { "type": "string" }, "text": { "type": "string" } }
+              }
+            },
+            "inferred": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "text": { "type": "string" },
+                  "basis": { "type": "string" },
+                  "if_wrong": { "type": "string" }
+                }
+              }
+            },
+            "missing": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "text": { "type": "string" },
+                  "why_blocking": { "type": "boolean" },
+                  "gap_code": { "type": ["string", "null"] }
+                }
+              }
+            },
+            "tasks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "text": { "type": "string" },
+                  "acceptance": { "type": "array", "items": { "type": "string" } },
+                  "constraints": { "type": "array", "items": { "type": "string" } },
+                  "from": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            },
+            "dedupe_map": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "from": { "type": "array", "items": { "type": "string" } },
+                  "to": { "type": "string" }
+                }
+              },
+              "description": "可选去重映射。"
+            },
+            "excluded": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "text": { "type": "string" },
+                  "reason": { "type": "string" }
+                }
+              }
+            }
+          },
+          "required": ["session_id", "verbatim_items", "explicit_constraints", "inferred", "missing", "tasks", "excluded"]
+        }
+      },
+      {
+        "name": "get_governance_state",
+        "description": "只读查看本会话治理状态：intent/scope/induction 小字段、enforcement 与审计文件名索引；不返回审计全文。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session_id": { "type": "string", "description": "可选；不传时用当前会话。" }
+          }
+        }
+      },
+      {
+        "name": "trace_archive",
+        "description": "只读取证（位置1 目标档案）：按 goal_id 返回档案四节（所需能力/用户长期指令/下一步/待拍板）原文的有界分段与行号定位，与 get_relay_context 同一解析器、不做摘要。max_chars 默认 8000、硬上限 20000（单次返回总字符 ≤20000），cursor 不透明续读；零写入、不迁移 state。found 区分找到与未找到证据。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "goal_id": { "type": "string" },
+            "cursor": { "type": "string" },
+            "max_chars": { "type": "number" }
+          },
+          "required": ["goal_id"]
+        }
+      },
+      {
+        "name": "trace_relay",
+        "description": "只读取证（位置2 交接与接力）：按 goal_id 定位项目根，有界分页检索交接提示词、.lighthouse/relay/*.md（只读审计记录 audit_only=true，不重放）与【灯塔协议】历史日志。since 可选（epoch 毫秒数或 YYYY-MM-DD / YYYY-MM-DDTHH:MM:SS(.sss)?Z，按 mtime 过滤）；max_items 默认 50/硬上限 200、max_chars 默认 8000/硬上限 20000（总返回 ≤20000 字符）；返回 items/total/source_counts/truncated/next_cursor/evidence/found。零写入。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "goal_id": { "type": "string" },
+            "since": { "type": ["number", "string"] },
+            "cursor": { "type": "string" },
+            "max_items": { "type": "number" },
+            "max_chars": { "type": "number" }
+          },
+          "required": ["goal_id"]
+        }
+      },
+      {
+        "name": "trace_wire",
+        "description": "只读取证（位置3 会话轨迹 wire.jsonl）：流式有界检索（绝不整文件入内存，无返回全文入参），支持 agent_id（默认 main；main 或非 main 得 agent_kind）、event_types（兼容顶层 type 与 context.append_loop_event 内嵌 event.type，如 tool.call/tool.result/content.part/turn.ended/prompt.completed）、keyword（字面子串）、time_range（{start,end}，闭区间）过滤与 cursor/max_items（默认50/硬200）/max_chars（默认8000/硬20000，总返回 ≤20000）分页。返回 interrupted 及两类中断判据（末行 JSON 解析失败／最近 prompt.completed.reason != completed）、行号 evidence 与有界 snippet；零写入。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session_id": { "type": "string" },
+            "agent_id": { "type": "string" },
+            "event_types": { "type": "array", "items": { "type": "string" } },
+            "keyword": { "type": "string" },
+            "time_range": {
+              "type": "object",
+              "properties": {
+                "start": { "type": ["number", "string"] },
+                "end": { "type": ["number", "string"] }
+              }
+            },
+            "cursor": { "type": "string" },
+            "max_items": { "type": "number" },
+            "max_chars": { "type": "number" }
+          },
+          "required": ["session_id"]
+        }
+      },
+      {
+        "name": "trace_artifacts",
+        "description": "只读取证（位置4 落盘产物）：核验 paths 的 exists/size/mtime（epoch 毫秒）与可选 sha256（with_sha256 默认 false，流式计算），不依赖对话记忆。paths 条目硬上限 200，超过直接 ok:false＋rejected_reason 且完全不执行（executed:false）；可选 cursor/max_chars（默认8000/硬20000，单次返回 ≤20000）用于多路径有界翻页；逐项含 exists/found/evidence，顶层 found 表示至少一项存在；零写入。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "paths": { "type": "array", "items": { "type": "string" } },
+            "with_sha256": { "type": "boolean" },
+            "cursor": { "type": "string" },
+            "max_chars": { "type": "number" }
+          },
+          "required": ["paths"]
+        }
+      },
+      {
+        "name": "record_continuation_directive",
+        "description": cont_desc,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session_id": { "type": "string", "description": "本窗口会话ID；必传，且仅主会话调用有效。" },
+            "goal_id": { "type": "string", "description": "目标ID；必须存在于 state.goals 且等于当前会话绑定目标。" },
+            "action": { "type": "string", "enum": ["grant", "revoke"], "description": "grant=登记或覆盖持续指令；revoke=撤销当前活跃持续指令。" },
+            "mode": { "type": "string", "enum": ["until_done"], "description": "grant 必填；模式封闭枚举，目前仅 until_done。" },
+            "scope": { "type": "array", "items": { "type": "string", "enum": ["production", "toolchain", "maintenance", "research", "mixed"] }, "description": "grant 必填；非空工作线允许域子集，当前 work_line 在其中才生效。" },
+            "stop_conditions": { "type": "array", "items": { "type": "string", "enum": ["goal_complete", "quota_exhausted", "blocked_no_next_step", "hard_gate_requires_user", "user_revoke"] }, "description": "grant 必填；封闭枚举数组，须同时包含 goal_complete 与 quota_exhausted。" },
+            "source_quote": { "type": "string", "description": cont_q_desc }
+          },
+          "required": ["session_id", "goal_id", "action", "source_quote"]
+        }
+      }
+    ])
+}
+
+#[test]
+fn t1_protocol_skeleton_initialize_ping_tools_list_unknown_method() {
+    let home = TempHome::new("t1");
+    let requests = vec![
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t1", "version": "1"}}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "foo/bar"}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": null, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": "str-7", "method": "ping"}),
+    ];
+    let run = home.run_mcp(&requests);
+    assert_eq!(run.status, 0, "exit status; stderr={}", run.stderr);
+    assert!(
+        run.stderr.is_empty(),
+        "stderr should stay clean: {}",
+        run.stderr
+    );
+    for line in &run.lines {
+        let parsed: Value = serde_json::from_str(line).expect("every stdout line is JSON");
+        assert_eq!(parsed.get("jsonrpc").and_then(Value::as_str), Some("2.0"));
+    }
+    // 8 requests minus nothing: notification has no id and is ignored.
+    assert_eq!(run.responses.len(), 7, "responses: {:?}", run.responses);
+
+    let init1 = run.resp(1).expect("initialize response");
+    let result1 = init1.get("result").expect("result");
+    assert_eq!(
+        result1.get("protocolVersion").and_then(Value::as_str),
+        Some("2024-11-05")
+    );
+    assert_eq!(result1.get("capabilities"), Some(&json!({"tools": {}})));
+    assert_eq!(
+        result1.get("serverInfo"),
+        Some(&json!({"name": "lighthouse-assistant", "version": "3.0"}))
+    );
+    let init2 = run.resp(2).expect("initialize default response");
+    assert_eq!(
+        init2
+            .pointer("/result/protocolVersion")
+            .and_then(Value::as_str),
+        Some("2024-11-05")
+    );
+
+    let ping = run.resp(3).expect("ping response");
+    assert_eq!(ping.get("result"), Some(&json!({})));
+    assert!(ping.get("error").is_none());
+
+    let list = run.resp(4).expect("tools/list response");
+    let tools = list
+        .pointer("/result/tools")
+        .and_then(Value::as_array)
+        .expect("tools array");
+    assert_eq!(tools.len(), 17);
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|t| t.get("name").and_then(Value::as_str).unwrap_or(""))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "get_context_status",
+            "get_monitor_state",
+            "get_relay_context",
+            "adopt_handoff",
+            "defer_handoff",
+            "request_window_switch",
+            "record_intent_review",
+            "declare_write_scope",
+            "begin_write_batch",
+            "record_scope_evidence",
+            "record_task_induction",
+            "get_governance_state",
+            "trace_archive",
+            "trace_relay",
+            "trace_wire",
+            "trace_artifacts",
+            "record_continuation_directive"
+        ]
+    );
+    assert_eq!(
+        Value::Array(tools.clone()),
+        expected_tools(),
+        "tools/list description/inputSchema must match mcp-server.mjs:1353-1512 verbatim"
+    );
+
+    let unknown = run.resp(5).expect("unknown method response");
+    assert_eq!(response_code(unknown), Some(-32601));
+    assert_eq!(response_message(unknown), Some("未知方法：foo/bar"));
+    assert!(unknown.get("result").is_none());
+
+    let null_id = run
+        .responses
+        .iter()
+        .find(|r| r.get("id") == Some(&Value::Null))
+        .expect("null id request still gets a response");
+    assert_eq!(null_id.get("result"), Some(&json!({})));
+    let string_id = run
+        .responses
+        .iter()
+        .find(|r| r.get("id").and_then(Value::as_str) == Some("str-7"))
+        .expect("string id request gets a response");
+    assert_eq!(string_id.get("result"), Some(&json!({})));
+}
+
+#[test]
+fn f1_unknown_method_returns_32601_without_result() {
+    let home = TempHome::new("f1");
+    let run = home.run_mcp(&[
+        json!({"jsonrpc": "2.0", "id": 1, "method": "nope/x"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+    ]);
+    assert_eq!(run.status, 0);
+    let resp = run.resp(1).expect("response");
+    assert_eq!(response_code(resp), Some(-32601));
+    assert_eq!(response_message(resp), Some("未知方法：nope/x"));
+    assert!(resp.get("result").is_none());
+    assert!(resp.get("error").is_some());
+    let ping = run.resp(2).expect("ping after unknown method");
+    assert_eq!(ping.get("result"), Some(&json!({})));
+}
+
+#[test]
+fn f2_unknown_tool_and_missing_name() {
+    let home = TempHome::new("f2");
+    let run = home.run_mcp(&[
+        support::tool_call(1, "no_such_tool", json!({})),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"arguments": {}}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": null}}),
+    ]);
+    assert_eq!(run.status, 0);
+    let r1 = run.tool(1);
+    assert!(r1.is_error);
+    assert_eq!(r1.text, "未知工具：no_such_tool");
+    let r2 = run.tool(2);
+    assert!(r2.is_error);
+    assert_eq!(r2.text, "未知工具：undefined");
+    let r3 = run.tool(3);
+    assert!(r3.is_error);
+    assert_eq!(r3.text, "未知工具：undefined");
+    let r4 = run.tool(4);
+    assert!(r4.is_error);
+    assert_eq!(r4.text, "未知工具：null");
+    // JSON-RPC level: tool errors still arrive as result frames with isError=true.
+    assert!(run.resp(1).expect("r1").get("error").is_none());
+}
+
+#[test]
+fn f6_stdin_half_line_is_discarded_and_split_chunks_are_reassembled() {
+    let home = TempHome::new("f6");
+    // (a) complete JSON without a trailing newline is discarded on EOF.
+    let run_a = home.run_raw(br#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#, &[]);
+    assert_eq!(run_a.status, 0);
+    assert!(
+        run_a.lines.is_empty(),
+        "incomplete line must produce no response"
+    );
+    assert!(run_a.stdout.is_empty());
+
+    // (b) split a line into two writes (including a split multi-byte UTF-8 character).
+    let line = r#"{"jsonrpc":"2.0","id":7,"method":"未知/方法"}"#;
+    let bytes = line.as_bytes();
+    let split = line
+        .find('未')
+        .map(|idx| idx + 1)
+        .expect("find chinese char")
+        + 1; // inside the 3-byte UTF-8 sequence
+    let _ = bytes;
+    let mut child = Command::new(MCP_BIN)
+        .env("KIMI_CODE_HOME", home.path())
+        .env("LIGHTHOUSE_NO_CLIPBOARD", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin
+            .write_all(&line.as_bytes()[..split])
+            .expect("write part 1");
+        stdin.flush().expect("flush part 1");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        stdin
+            .write_all(&line.as_bytes()[split..])
+            .expect("write part 2");
+        stdin.write_all(b"\n").expect("write newline");
+        stdin.flush().expect("flush part 2");
+    }
+    let output = child.wait_with_output().expect("wait");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.split('\n').filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines.len(), 1, "stdout={stdout}");
+    let resp: Value = serde_json::from_str(lines[0]).expect("json");
+    assert_eq!(resp.get("id").and_then(Value::as_i64), Some(7));
+    assert_eq!(
+        resp.pointer("/error/message").and_then(Value::as_str),
+        Some("未知方法：未知/方法")
+    );
+    assert_eq!(
+        resp.pointer("/error/code").and_then(Value::as_i64),
+        Some(-32601)
+    );
+}
+
+#[test]
+fn startup_log_goes_to_monitor_log_with_version_and_pid() {
+    let home = TempHome::new("startup");
+    let mut child = Command::new(MCP_BIN)
+        .env("KIMI_CODE_HOME", home.path())
+        .env("LIGHTHOUSE_NO_CLIPBOARD", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let pid = child.id();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().expect("wait");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        output.stdout.is_empty(),
+        "startup log must not pollute stdout"
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "startup log must not pollute stderr"
+    );
+    let log_text = std::fs::read_to_string(home.path().join("lighthouse").join("monitor.log"))
+        .expect("monitor.log");
+    let expected = format!("assistant mcp server started, version= 3.0 pid= {pid}");
+    assert!(
+        log_text.contains(&expected),
+        "monitor.log missing startup line: {log_text}"
+    );
+    assert!(log_text.starts_with('['), "log line carries [iso] prefix");
+}
