@@ -1,8 +1,74 @@
 {
   "$schema": "https://kimi.com/schemas/kimi.plugin.schema.json",
-  "name": "lighthouse",
-  "version": "2.8.0",
-  "description": "灯塔协议 2.8.0：修复嵌套项目目标迁移、注册异常导致的提醒失效、API dry-run 假绿灯与失败目标串线；支持有效模型核验、人工接力目标绑定和真实剪贴板回执。助手代码完全内置。",
+  "author": "Lighthouse contributors",
+  "commands": "./commands/",
+  "description": "灯塔协议 3.0（Rust 原生实现）：目标接力、嵌套目标迁移、意图与写集治理、过程真相可查、持续指令与自动续行。助手、钩子与自检全部内置为原生可执行文件，无需外部脚本运行时。",
+  "hooks": [
+    {
+      "command": ".\\bin\\lighthouse-tool.exe hook post-tool-use",
+      "event": "PostToolUse",
+      "timeout": 10
+    },
+    {
+      "command": ".\\bin\\lighthouse-tool.exe hook user-prompt-submit",
+      "event": "UserPromptSubmit",
+      "timeout": 10
+    },
+    {
+      "command": ".\\bin\\lighthouse-tool.exe hook heartbeat",
+      "event": "SessionHeartbeat",
+      "timeout": 10
+    },
+    {
+      "command": ".\\bin\\lighthouse-tool.exe hook stop",
+      "event": "Stop",
+      "timeout": 10
+    },
+    {
+      "command": ".\\bin\\lighthouse-tool.exe hook session-start",
+      "event": "SessionStart",
+      "timeout": 10
+    },
+    {
+      "command": ".\\bin\\lighthouse-tool.exe hook session-end",
+      "event": "SessionEnd",
+      "timeout": 10
+    },
+    {
+      "command": ".\\bin\\lighthouse-tool.exe hook subagent-start",
+      "event": "SubagentStart",
+      "timeout": 10
+    },
+    {
+      "command": ".\\bin\\lighthouse-tool.exe hook subagent-stop",
+      "event": "SubagentStop",
+      "timeout": 10
+    },
+    {
+      "command": ".\\bin\\lighthouse-tool.exe hook pre-compact",
+      "event": "PreCompact",
+      "timeout": 10
+    },
+    {
+      "command": ".\\bin\\lighthouse-tool.exe hook post-compact",
+      "event": "PostCompact",
+      "timeout": 10
+    },
+    {
+      "command": ".\\bin\\lighthouse-tool.exe hook pre-tool-use",
+      "event": "PreToolUse",
+      "timeout": 10
+    }
+  ],
+  "interface": {
+    "developerName": "Lighthouse contributors",
+    "displayName": "灯塔协议 · 换窗助手",
+    "longDescription": "灯塔协议 3.0（Rust 原生版）：目标档案与接力、嵌套项目根安全迁移、目标身份与人工接力绑定、意图闸与写集治理、归纳结构校验、过程真相只读取证与持续指令自动续行。助手、生命周期钩子与自检全部内置为原生可执行文件（2 个可执行文件、默认 17 个 MCP 工具、11 个钩子通道含 PreToolUse 写集与硬禁止拦截），包自包含无需外部脚本运行时。三项能力开关 governance_enabled、trace_enabled、continuation_enabled 默认开启，关闭即分别回到对应前序行为。提供 deploy 整包升级（先备份、自检失败自动还原）与 rollback 整包还原（先导出 state v4 字段再逐文件核 sha 还原）。仅支持 Windows。",
+    "platforms": [
+      "windows"
+    ],
+    "shortDescription": "灯塔协议 3.0（Rust 原生版）：目标接力、意图与写集治理、过程真相与持续指令"
+  },
   "keywords": [
     "lighthouse",
     "灯塔协议",
@@ -14,75 +80,15 @@
     "换窗",
     "window-switch"
   ],
-  "author": "Lighthouse contributors",
   "license": "MIT",
-  "skills": "./skills/",
-  "systemPromptPath": "./SYSTEM.md",
-  "commands": "./commands/",
   "mcpServers": {
     "lighthouse-assistant": {
-      "command": "node",
-      "args": [
-        "./assistant/mcp-server.mjs"
-      ]
+      "args": [],
+      "command": "./bin/lighthouse-mcp.exe"
     }
   },
-  "hooks": [
-    {
-      "event": "PostToolUse",
-      "command": "node ./hooks/context-guard.mjs post-tool-use",
-      "timeout": 10
-    },
-    {
-      "event": "UserPromptSubmit",
-      "command": "node ./hooks/context-guard.mjs user-prompt-submit",
-      "timeout": 10
-    },
-    {
-      "event": "SessionHeartbeat",
-      "command": "node ./hooks/context-guard.mjs heartbeat",
-      "timeout": 10
-    },
-    {
-      "event": "Stop",
-      "command": "node ./hooks/context-guard.mjs stop",
-      "timeout": 10
-    },
-    {
-      "event": "SessionStart",
-      "command": "node ./hooks/context-guard.mjs session-start",
-      "timeout": 10
-    },
-    {
-      "event": "SessionEnd",
-      "command": "node ./hooks/context-guard.mjs session-end",
-      "timeout": 10
-    },
-    {
-      "event": "SubagentStart",
-      "command": "node ./hooks/context-guard.mjs subagent-start",
-      "timeout": 10
-    },
-    {
-      "event": "SubagentStop",
-      "command": "node ./hooks/context-guard.mjs subagent-stop",
-      "timeout": 10
-    },
-    {
-      "event": "PreCompact",
-      "command": "node ./hooks/context-guard.mjs pre-compact",
-      "timeout": 10
-    },
-    {
-      "event": "PostCompact",
-      "command": "node ./hooks/context-guard.mjs post-compact",
-      "timeout": 10
-    }
-  ],
-  "interface": {
-    "displayName": "灯塔协议 · 换窗助手",
-    "shortDescription": "灯塔协议 2.8.0：嵌套目标迁移 + 有效模型预检 + 完整回滚 + 人工接力绑定",
-    "longDescription": "灯塔协议 2.8.0 把项目状态与目标身份落盘。修复真实会话暴露的嵌套项目根冲突、hook 提醒中断、API 模型预检缺失、失败目标换绑与剪贴板假成功；新增 adopt_handoff 人工接力目标绑定。dry-run 与正式 API 交班共享有效模型只读预检，agent_config 缺失时可采用 wire 实际模型；失败恢复来源目标字段并区分 not_created/needs_recovery/unknown。\n\n插件面板开启即全局生效，无需项目档案、.lighthouse/enabled 或逐项目 init；仅最近一级 .lighthouse/disabled 或 excluded_paths 可显式关闭。首条用户消息明确下发 session_id、目标ID、目标档案与验签要求；档案不存在时按当前任务补建当前目标档案。\n\n同项目新会话默认各自拥有 goal_id 与 .lighthouse/goals/ 下的独立 Markdown 档案，路径带哈希防碰撞；同一目标接力时继承目标ID、标题、说明和档案，已有显式绑定保持不变。get_context_status/get_relay_context 支持 goal_id 精确查询，cwd 不能唯一确定目标时拒绝猜读。\n\n接力包含工作线、接管意图、所需能力、用户长期指令、目标身份和交接ID；API 创建后立即注册目标会话，首条消息携带本窗口 session_id。严格校验 HTTP/API 响应，结果不明时不盲目重放创建或投递。\n\n保留体量闸、上下文提醒、压缩重置、子代理隔离、cli/none 消费文件与状态锁。2.7.1 按 wire/Agent 终止证据回收 completed/cancelled/异常退出及缺失 Stop 的残留标记；真实运行、并发未完结或证据不足继续阻断交班。2.7.2 修正测量口径：token 事件按 measured/turn_recorded/usage.record 三条阶梯取最新（旧版只认 measured，长会话会冻结在开场值）；测量超过 freshness_ms 未更新即返回 stale 且 healthy=null，不再自称健康；会话仍在推进却拿不到测量时，超 stale_remind_ms 主动提醒交班、超 stale_block_ms 在 Stop 拦截；缓存绑定 session_id 与 wire 路径，禁止跨会话复用。配置损坏或状态及备份均不可读时 fail-closed。需要 Node.js ≥18。自检：node assistant/selftest.mjs。",
-    "developerName": "Lighthouse contributors"
-  }
+  "name": "lighthouse",
+  "skills": "./skills/",
+  "systemPromptPath": "./SYSTEM.md",
+  "version": "3.0"
 }
