@@ -1717,7 +1717,18 @@ fn l11a_rbk03_v4_export_trigger_scenarios_and_no_overwrite() {
     assert!(hits_a.contains(&"goals[].continuation") && hits_a.contains(&"goals[].generation"));
 
     let exp_path_a = PathBuf::from(se_a["path"].as_str().unwrap());
-    assert!(exp_path_a.starts_with(&exp_a));
+    let exp_a_canon = exp_a
+        .canonicalize()
+        .expect("requested export dir must exist");
+    let exp_parent_a = exp_path_a
+        .parent()
+        .expect("export path must have parent")
+        .canonicalize()
+        .expect("exported file parent must exist");
+    assert_eq!(
+        exp_parent_a, exp_a_canon,
+        "导出文件必须直接落在请求的 --export-dir 内"
+    );
     let fname = exp_path_a
         .file_name()
         .unwrap()
