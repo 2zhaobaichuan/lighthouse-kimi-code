@@ -132,6 +132,6 @@ description: 灯塔协议 2.8 全量规程与多目标档案手册。当需要�
 - 交接文件：cli/none 消费前核对交接ID/目标ID再改名；api 模式记录在 `.lighthouse/relay/`，任何状态都禁止执行；未消费文件与并发交接会阻止覆盖。
 - 多窗口：优先传 session_id 或 goal_id；`ambiguous` 时顶层 `session_id=null` 且不测量任何候选，不得选中后继续。cwd 仅在唯一匹配时使用；交班/暂停仍强制显式 session_id。
 - 配置/状态：配置损坏会 fail-closed，不恢复默认 api；状态损坏优先读 `.bak`，两者都不可读则拒绝覆盖。
-- 自检：`"$HOME/.kimi-code/plugins/managed/lighthouse/bin/lighthouse-tool.exe" selftest`（临时环境全量回归：274 A＋28 R＝302 PASS；`--real` 只读真实环境、仅 A 账）；`/lighthouse:selftest` 命令会调用它。覆盖 2.4 子代理隔离、2.8 嵌套项目根/有效模型/完整回滚/人工接力，以及 state v4、治理与 trace/持续指令开关回归。
+- 自检：`"$HOME/.kimi-code/plugins/managed/lighthouse/bin/lighthouse-tool.exe" selftest`（临时环境全量回归：274 A＋28 R＝302 PASS；`--real` 对真实环境做独立少量只读体检，常规 4 项、范围 2–6 项，不跑账 A/R 全量回归）；`/lighthouse:selftest` 命令会调用它。覆盖 2.4 子代理隔离、2.8 嵌套项目根/有效模型/完整回滚/人工接力，以及 state v4、治理与 trace/持续指令开关回归。
 - 改代码后生效：`/reload` 或禁用→启用插件；旧 MCP 进程是长寿命的，不会热更新。
 - 本包为 Windows 原生可执行自包含包，无需外部脚本运行时；`cli` 模式目前仅 Windows（其他平台会明确报错，请用 `api`/`none`）。
