@@ -1,4 +1,4 @@
-# 灯塔协议 · 换窗助手（Kimi Code 插件）2.8.0
+# Lighthouse 协议（灯塔协议）3.0 · 插件包说明
 
 > **2.8.0（2026-11-22）修复「嵌套根交班事故」**：支持当前已绑定目标向嵌套子项目根安全迁移，目标注册异常不再停用测量/Stop；API dry-run 与正式交班共享有效模型预检，宿主不暴露 `agent_config.model` 时可采用 wire 实际模型；失败恢复来源会话全部目标字段，明确区分 `not_created` / `needs_recovery` / `unknown`；新增 `adopt_handoff` 让人工窗口凭正式交接ID继承目标；剪贴板增加 PowerShell 回退且所有回执按真实结果生成。
 >
@@ -155,7 +155,7 @@ L14 兼容面：`request_window_switch` 另收可选 `user_message_authorizes_co
 - 配置/状态损坏：配置会 fail-closed；状态先尝试 `.bak`，两者均不可读则停止写入，不用空状态覆盖。
 - 性能：原生可执行直接拉起；API 请求不阻塞其他 MCP 请求的 `ping` 处理；会话目录有正向缓存，显式停用/排除目录跳过周期测量。若仍慢，重点看 API 超时/重试与 `PostToolUse` 钩子耗时，而非 `initialize` 冷启动。
 - 子代理标记残留：2.7.1 会根据 wire/Agent 终止证据在生命周期钩子、状态查询和交班前校验中自动回收；证据不足继续阻断。不要手改 state.json 或用 TTL/重启代替修复。
-- 自检：`"$HOME/.kimi-code/plugins/managed/lighthouse/bin/lighthouse-tool.exe" selftest`（临时环境原生全量回归：账 A 274 项对应 275 次执行口径＋R 账 28 项＝302 PASS；`--real` 只读检查真实环境、仅跑账 A 不跑 R 账）。
+- 自检：`"$HOME/.kimi-code/plugins/managed/lighthouse/bin/lighthouse-tool.exe" selftest`（临时环境原生全量回归：账 A 274 项对应 275 次执行口径＋R 账 28 项＝302 PASS；`--real` 对真实环境做独立少量只读体检，常规 4 项、范围 2–6 项，不跑账 A/R 全量回归）。
 
 ## 版本兼容
 
