@@ -1,0 +1,20 @@
+[package]
+name = "lh-hook"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Lighthouse hook implementation library (10 channels, L05)"
+
+[lib]
+name = "lh_hook"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hook-harness"
+path = "src/bin/hook-harness.rs"
+
+[dependencies]
+lh-core = { path = "../lh-core" }
+serde_json = "=1.0.157"
