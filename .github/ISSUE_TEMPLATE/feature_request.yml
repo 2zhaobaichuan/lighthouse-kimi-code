@@ -1,0 +1,34 @@
+name: 功能建议（Feature Request）
+description: 为灯塔协议的超长工程治理能力提出新需求或改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的超长工程场景问题
+      description: 描述在跨窗口、长上下文、多子代理或长周期任务里具体遇到了什么失控/漏指令/交接/治理问题
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的机制与边界
+      description: 希望插件用什么机制解决；哪些情况必须硬拦截、哪些只需提醒；是否涉及新的权限或风险边界
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 现有替代办法（可选）
+      description: 目前是否可用现有 MCP 工具、钩子开关或 AGENTS.md 规则组合实现
+
+  - type: checkboxes
+    id: privacy-confirm
+    attributes:
+      label: 隐私与脱敏确认（必勾）
+      options:
+        - label: 建议中不包含任何令牌/密钥、真实会话原文、个人路径或私人项目内容。
+          required: true

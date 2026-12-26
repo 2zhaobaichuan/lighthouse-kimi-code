@@ -1,0 +1,68 @@
+name: Bug 报告（Bug Report）
+description: 报告灯塔协议插件在安装、钩子、MCP 工具、写集治理、交接或自动化闭环中的异常行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请先阅读仓库 `SECURITY.md`：涉及凭据泄露、隐私数据、越权写入或错误交接的安全风险请勿发公开 Issue，请使用 Security 页面的「Report a vulnerability」私密报告。
+
+  - type: dropdown
+    id: install-source
+    attributes:
+      label: 安装来源
+      options:
+        - 仓库内 lighthouse/ 预构建包
+        - Release 发行页附件包
+        - 自行从源码构建打包
+    validations:
+      required: true
+
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 插件版本
+      description: 见 kimi.plugin.json 的 version 或插件面板副名
+      placeholder: "3.0（灯塔协议 · 超长工程解决方案）"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: Windows 版本与 Kimi Code Desktop 版本（本插件仅支持 Windows 上的 Kimi Code Desktop）
+      placeholder: "Windows 11 / Kimi Code Desktop <版本号>"
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 期望行为与实际行为
+      description: 分别写清期望发生什么、实际发生了什么（报错请贴脱敏后的提示原文）
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 最小复现步骤
+      description: 给出可复现的操作或工具调用步骤；如调用 MCP 工具请贴 arguments JSON（先脱敏），并说明是否启用子代理/持续指令/风险预授权
+    validations:
+      required: true
+
+  - type: textarea
+    id: selftest
+    attributes:
+      label: 自检结果（可选）
+      description: 可在终端运行 lighthouse-tool.exe selftest（或面板 /lighthouse:selftest）后只贴汇总计数行；严禁粘贴完整 wire.jsonl、state.json、token 或个人路径
+
+  - type: checkboxes
+    id: privacy-confirm
+    attributes:
+      label: 隐私与脱敏确认（必勾）
+      options:
+        - label: 我已删除或替换所有令牌/密钥/Cookie、真实会话记录原文、个人用户名路径（如 C:/Users/<你的用户名>）与私人项目内容。
+          required: true
