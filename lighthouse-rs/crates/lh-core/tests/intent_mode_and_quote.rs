@@ -882,7 +882,7 @@ fn extract_real_user_text_and_exclusion_prefixes_matrix() {
         Some("第一段\n第二段".to_string())
     );
 
-    assert_eq!(EXCLUDED_USER_TEXT_PREFIXES.len(), 9);
+    assert_eq!(EXCLUDED_USER_TEXT_PREFIXES.len(), 21);
     for prefix in EXCLUDED_USER_TEXT_PREFIXES {
         let text = format!("{prefix} 这里面的内容不能当授权原话");
         let ev_user = user_prompt_event(&text);
