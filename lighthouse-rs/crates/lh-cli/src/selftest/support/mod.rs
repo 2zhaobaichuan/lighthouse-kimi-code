@@ -501,9 +501,8 @@ pub fn mcp_call_async(home: &Path, mcp_exe: &Path, _id: i64, request: &Value) ->
 }
 
 /// MCP client that keeps stdin open until the response arrives (like a real MCP client).
-/// Needed because the `lighthouse-mcp` binary drains in-flight requests for at most 2 s after
-/// stdin EOF; Node's server waits indefinitely, and some selftest requests (API retry delay,
-/// cross-handoff race) legitimately take longer than 2 s.
+/// Used for concurrent / delayed scenarios that keep the connection open for follow-up
+/// requests or cross-handoff races before closing stdin.
 pub struct KeepaliveMcp {
     child: Option<Child>,
     stdin: Option<std::process::ChildStdin>,
