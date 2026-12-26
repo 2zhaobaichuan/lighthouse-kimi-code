@@ -1,3 +1,5 @@
+#[path = "caller_fixture/mod.rs"]
+mod caller_fixture;
 mod common;
 
 use std::path::PathBuf;
@@ -189,14 +191,23 @@ impl Fx {
     }
 
     fn seed_tool_call(&self, sid: &str, agent: &str, name: &str, args: &Value) {
-        self.append_agent_wire_line(
+        let wire = self
+            .home
+            .join("sessions")
+            .join("wd_test")
+            .join(sid)
+            .join("agents")
+            .join(agent)
+            .join("wire.jsonl");
+        caller_fixture::record_caller_call_with_wire(
+            &self.paths,
+            &wire,
             sid,
             agent,
-            &json!({
-                "type": "context.append_loop_event",
-                "time": lh_core::time_util::now_ms(),
-                "event": {"type": "tool.call", "name": name, "args": args},
-            }),
+            &self.project.to_string_lossy(),
+            name,
+            args,
+            lh_core::time_util::now_ms(),
         );
     }
 
@@ -3559,7 +3570,7 @@ fn l12m_v04_violations_cap_evicts_resolved_first_and_stop_respects_downgrade() {
     let mut sess = fx.session();
     write_scope(&mut sess, &capped_scope);
     let now = 1_700_000_100_000i64;
-    let r1 = hook_stop_governance(&mut sess, &cfg, now, false);
+    let r1 = hook_stop_governance(&mut sess, &cfg, now, false, 0);
     assert_eq!(r1.block_new, None);
     assert!(
         !read_scope(&sess).unwrap().stop_violation_blocked_once,
@@ -3583,10 +3594,10 @@ fn l12m_v04_violations_cap_evicts_resolved_first_and_stop_respects_downgrade() {
     strict_scope.downgraded_advisory = false;
     let mut sess2 = fx.session();
     write_scope(&mut sess2, &strict_scope);
-    let b1 = hook_stop_governance(&mut sess2, &cfg, now, false);
+    let b1 = hook_stop_governance(&mut sess2, &cfg, now, false, 0);
     assert_eq!(b1.block_new, Some("scope_strict"));
     assert!(read_scope(&sess2).unwrap().stop_violation_blocked_once);
-    let b2 = hook_stop_governance(&mut sess2, &cfg, now + 10, false);
+    let b2 = hook_stop_governance(&mut sess2, &cfg, now + 10, false, 0);
     assert_eq!(
         b2.block_new, None,
         "same turn second stop not blocked again"
@@ -3616,7 +3627,7 @@ fn l12m_v04_violations_cap_evicts_resolved_first_and_stop_respects_downgrade() {
     let mut sess3 = fx.session();
     write_scope(&mut sess3, &loc_only);
     assert_eq!(
-        hook_stop_governance(&mut sess3, &cfg, now, false).block_new,
+        hook_stop_governance(&mut sess3, &cfg, now, false, 0).block_new,
         None
     );
 }
@@ -3971,5 +3982,176 @@ fn outside_project_quote_authorization_full_lifecycle_e2e() {
     assert_eq!(
         current_out_of_scope_paths(&read_scope(&fx.session()).unwrap()),
         Vec::<String>::new()
+    );
+}
+
+#[test]
+fn r16_f_r2_11_delete_batch_exemption_chdir_fail_closed_pre_hook() {
+    use lh_core::governance::scope_state::read_scope;
+    use lh_core::governance::{hook_pre_tool_use, project_root_from_cwd};
+    use lh_core::load_config;
+    let fx = Fx::new(
+        "r16-f211-del-exempt",
+        json!({"governance_enabled": true, "write_scope_enforce": "advisory", "boss_requirement_guard": false}),
+    );
+    std::fs::create_dir_all(fx.project.join("src")).unwrap();
+    std::fs::write(fx.project.join("keep.txt"), "root keep").unwrap();
+    std::fs::write(fx.project.join("src").join("keep.txt"), "src keep").unwrap();
+    std::fs::create_dir_all(fx.project.join("keepdir")).unwrap();
+    let q1 = "我确认删除 keep.txt";
+    let q2 = "我确认删除 src/keep.txt";
+    let wire_path = fx
+        .home
+        .join("sessions")
+        .join("wd_test")
+        .join("session_l10")
+        .join("agents")
+        .join("main")
+        .join("wire.jsonl");
+    let t = 1_700_000_000_000i64;
+    let wlines = [
+        json!({"type":"turn.prompt","agentId":"main","input":[{"type":"text","text":format!("删除 keep：{q1}")}],"origin":{"kind":"user"},"promptId":"mp_r16_f211_1","turnId":"1","trigger":"normal","time":t}).to_string(),
+        json!({"type":"turn.prompt","agentId":"main","input":[{"type":"text","text":format!("删除 src keep：{q2}")}],"origin":{"kind":"user"},"promptId":"mp_r16_f211_2","turnId":"2","trigger":"normal","time":t+1}).to_string(),
+    ];
+    std::fs::write(&wire_path, format!("{}\n", wlines.join("\n"))).unwrap();
+    let establish = |rel: &str, quote: &str, batch_index: i64| {
+        let decl = fx.call(
+            "declare_write_scope",
+            json!({"paths": [rel], "user_quote": quote}),
+        );
+        assert_eq!(decl["ok"], json!(true), "declare failed: {decl}");
+        let begin = fx.call("begin_write_batch", json!({
+            "task_id": decl["task_id"], "scope_id": decl["scope_id"], "batch_index": batch_index,
+            "estimated_files": 1, "estimated_loc": 5, "paths": [rel], "purpose": "task_product",
+            "delete_confirmation_quote": quote
+        }));
+        assert_eq!(begin["ok"], json!(true), "begin failed: {begin}");
+        begin["batch_id"].as_str().unwrap().to_string()
+    };
+    let b1_id = establish("keep.txt", q1, 1);
+    let st1 = fx.state();
+    let sc1 = read_scope(st1.sessions.get(&fx.sid).unwrap()).unwrap();
+    assert!(
+        sc1.batches
+            .iter()
+            .any(|b| b.batch_id == b1_id && b.delete_confirmed && b.status == "open")
+    );
+    let run_pre = |cmd: &str| {
+        let st = fx.state();
+        let cfg = load_config(&fx.paths).unwrap();
+        let root = project_root_from_cwd(&fx.project.to_string_lossy());
+        let payload = json!({"hook_event_name":"PreToolUse","session_id":fx.sid,"cwd":fx.project.to_string_lossy().to_string(),"tool_name":"Bash","tool_input":{"command":cmd}});
+        hook_pre_tool_use(
+            &fx.paths,
+            &st,
+            &fx.sid,
+            &root,
+            &cfg,
+            &payload,
+            lh_core::time_util::now_ms(),
+        )
+        .unwrap()
+    };
+    let chdir_del: [&str; 31] = [
+        "env -C src rm keep.txt",
+        "env -C src rm ./keep.txt",
+        "env --chdir=src rm keep.txt",
+        "env --chdir src rm keep.txt",
+        "env --ch src rm keep.txt",
+        "env --ch=src rm keep.txt",
+        "env --c src rm keep.txt",
+        "env -Csrc rm keep.txt",
+        "env -iC src rm keep.txt",
+        "env -vC src rm keep.txt",
+        "env -ivC src rm keep.txt",
+        "env -vC . rm keep.txt",
+        "env -C . rm keep.txt",
+        "env -C. rm keep.txt",
+        "env -u HOME -C src rm keep.txt",
+        "env -C src -u HOME rm keep.txt",
+        "env -C src FOO=1 rm keep.txt",
+        "env --uns HOME -C src rm keep.txt",
+        "env -C src rm -f keep.txt",
+        "env -C a -C b rm keep.txt",
+        "env -i env -C src rm keep.txt",
+        "command env -C src rm keep.txt",
+        "git -C src clean -fd keep.txt",
+        "git -C src clean -f keep.txt",
+        "git -Csrc clean -fd keep.txt",
+        "git -c k=v -C src clean -fd keep.txt",
+        "env -C src git clean -fd keep.txt",
+        "env -iC src git clean -fd keep.txt",
+        "env -C src rmdir keepdir",
+        "env -C src find keepdir -delete",
+        "env -C src rm -rf keepdir",
+    ];
+    assert!(chdir_del.len() >= 25);
+    for cmd in chdir_del {
+        let pre = run_pre(cmd);
+        assert!(
+            pre.block && pre.stdout.is_empty(),
+            "chdir delete form must block exit-2-equivalent (no exemption, empty stdout): {cmd} stderr={}",
+            pre.stderr
+        );
+        assert!(
+            pre.stderr.contains("delete_non_temp"),
+            "block must be delete_non_temp: {cmd} stderr={}",
+            pre.stderr
+        );
+    }
+    for cmd in ["env -C src git push", "git -C src push"] {
+        let pre = run_pre(cmd);
+        assert!(
+            pre.block && pre.stdout.is_empty(),
+            "git_push deny unchanged under chdir: {cmd}"
+        );
+    }
+    for cmd in [
+        "rm keep.txt",
+        "env -i rm keep.txt",
+        "env -uC rm keep.txt",
+        "env -iuC rm keep.txt",
+        "env -u HOME rm keep.txt",
+        "env -- rm keep.txt",
+        "env --unset=C rm keep.txt",
+        "git -c k=v clean -fd keep.txt",
+        "git clean -fd keep.txt",
+    ] {
+        let pre = run_pre(cmd);
+        assert!(
+            !pre.block && pre.stdout.is_empty(),
+            "legal declared-target exemption must stay allowed: {cmd} stderr={}",
+            pre.stderr
+        );
+    }
+    for cmd in [
+        "env -C src echo hi",
+        "env -C src git status",
+        "env -iC src echo hi",
+        "git -C src status",
+        "git -C src diff --stat",
+    ] {
+        let pre = run_pre(cmd);
+        assert!(
+            !pre.block && pre.stdout.is_empty(),
+            "safe non-delete chdir command must stay exit0-equivalent even with batch: {cmd}"
+        );
+    }
+    let undeclared = run_pre("rm src/keep.txt");
+    assert!(
+        undeclared.block && undeclared.stdout.is_empty(),
+        "under batch1-only, rm src/keep.txt is undeclared and must block"
+    );
+    let _b2_id = establish("src/keep.txt", q2, 2);
+    let src_ok = run_pre("rm src/keep.txt");
+    assert!(
+        !src_ok.block && src_ok.stdout.is_empty(),
+        "rm src/keep.txt exempt under its own declared batch: {}",
+        src_ok.stderr
+    );
+    let root_still_ok = run_pre("rm keep.txt");
+    assert!(
+        !root_still_ok.block && root_still_ok.stdout.is_empty(),
+        "rm keep.txt still exempt under batch1"
     );
 }

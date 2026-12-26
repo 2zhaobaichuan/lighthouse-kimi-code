@@ -173,6 +173,44 @@ fn path_within_fixtures() {
 }
 
 #[test]
+fn path_within_verbatim_canonicalized_temp_paths() {
+    let tmp = TempDir::new("pw-canon-verbatim");
+    let root_a = tmp.path().join("root-a");
+    let root_ab = tmp.path().join("root-ab");
+    std::fs::create_dir_all(root_a.join("subdir")).unwrap();
+    std::fs::create_dir_all(&root_ab).unwrap();
+    std::fs::write(root_a.join("inside.txt"), b"inside\n").unwrap();
+    std::fs::write(root_a.join("subdir").join("file.txt"), b"sub\n").unwrap();
+    std::fs::write(root_ab.join("sibling.txt"), b"sibling\n").unwrap();
+    std::fs::write(tmp.path().join("outside.txt"), b"outside\n").unwrap();
+    let root_canon = std::fs::canonicalize(&root_a).unwrap();
+    let inside_sub = std::fs::canonicalize(root_a.join("subdir/file.txt")).unwrap();
+    let inside_fold = std::fs::canonicalize(root_a.join("subdir/../inside.txt")).unwrap();
+    let dotdot_out = std::fs::canonicalize(root_a.join("../outside.txt")).unwrap();
+    let sibling_ab = std::fs::canonicalize(root_ab.join("sibling.txt")).unwrap();
+    println!("CANON_ROOT_VERBATIM={}", root_canon.display());
+    println!("CANON_INSIDE_VERBATIM={}", inside_sub.display());
+    if cfg!(windows) {
+        assert!(
+            root_canon.to_string_lossy().starts_with(r"\\?\"),
+            "expected verbatim canonicalize path: {root_canon:?}"
+        );
+    }
+    assert!(path_within(&root_canon, &root_canon));
+    assert!(path_within(&root_canon, &inside_sub));
+    assert!(path_within(&root_canon, &inside_fold));
+    assert!(
+        !path_within(&root_canon, &dotdot_out),
+        "dotdot outside must be rejected"
+    );
+    assert!(
+        !path_within(&root_canon, &sibling_ab),
+        "root-a vs root-ab prefix sibling must not match"
+    );
+    assert!(!path_within(&inside_sub, &root_canon));
+}
+
+#[test]
 fn absolute_path_detection() {
     #[cfg(windows)]
     {
