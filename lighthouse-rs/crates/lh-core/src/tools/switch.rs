@@ -13,7 +13,9 @@ use crate::api::{
     launch_kimi_session, preflight_kimi_session,
 };
 use crate::archive::{ArchiveMeasurement, SizeGrade, measure_archive};
-use crate::caller::{CallerMatcher, assert_main_caller};
+use crate::caller::{
+    CallerMatcher, assert_main_caller, commit_caller_proof_in_lock, release_caller_proof_in_lock,
+};
 use crate::cli_launch::launch_kimi_window_with;
 use crate::clipboard::set_clipboard_with;
 use crate::config::{Launch, load_config};
@@ -66,6 +68,7 @@ struct SupersededHead {
 
 #[derive(Clone, Debug)]
 struct PrevSnapshot {
+    caller_call_id: String,
     prev_status: SessionStatus,
     prev_current: Option<String>,
     prev_handoff_owner: Value,
@@ -338,6 +341,7 @@ fn rollback(
             {
                 s.current = Some(prev_current.to_string());
             }
+            release_caller_proof_in_lock(s, cur_id, &prev.caller_call_id);
             Ok(RollbackOutcome {
                 source_goal_restored,
                 goal_restored,
@@ -530,6 +534,87 @@ pub fn tool_request_window_switch(paths: &Paths, args: &Value) -> Result<Value> 
     tool_request_window_switch_with(paths, args, &SwitchRuntime::production())
 }
 
+/// R13 boss requirement handoff gate (read-only wire view + actual goal archive text):
+/// rejects `unreviewed` items, and requires every open `task` / `await_user` `[req_id]` marker in BOTH
+/// the goal archive and the caller-supplied `args.handoff_prompt`. Runs identically for `dry_run`.
+fn check_boss_requirements_before_switch(
+    paths: &Paths,
+    state: &crate::state::State,
+    session_id: &str,
+    goal_id: &str,
+    goal_archive_path: &str,
+    args: &Value,
+) -> Result<()> {
+    use crate::governance::boss_reqs::{
+        awaiting_user_entries, boss_reqs_view, open_task_entries, unreviewed_entries,
+    };
+    let entries = boss_reqs_view(state, paths, session_id, goal_id, now_ms());
+    let unrev = unreviewed_entries(&entries);
+    if !unrev.is_empty() {
+        let listed: Vec<String> = unrev
+            .iter()
+            .take(8)
+            .map(|e| {
+                format!(
+                    "[{}] {}",
+                    e.get("req_id").and_then(Value::as_str).unwrap_or(""),
+                    e.get("preview").and_then(Value::as_str).unwrap_or("")
+                )
+            })
+            .collect();
+        let more = if unrev.len() > 8 {
+            format!(" …另有 {} 条", unrev.len() - 8)
+        } else {
+            String::new()
+        };
+        return Err(Error::new(format!(
+            "交接被拒绝（老板需求账本）：还有 {} 条老板真实输入尚未核实分类（unreviewed）：{}{}。请先用 record_task_induction（带 requirement_updates 与 session_id，以及 schema 必填归纳空数组）逐条核实为 task/answered/excluded/await_user 后再交班。",
+            unrev.len(),
+            listed.join("；"),
+            more
+        )));
+    }
+    let open_tasks = open_task_entries(&entries);
+    let awaiting = awaiting_user_entries(&entries);
+    if open_tasks.is_empty() && awaiting.is_empty() {
+        return Ok(());
+    }
+    let archive_text = std::fs::read_to_string(goal_archive_path).map_err(|e| {
+        Error::new(format!(
+            "交接被拒绝（老板需求账本）：无法读取目标档案 {goal_archive_path}（{e}）。请先补建目标档案并写入『下一步』（或『待拍板』）后再交班，不静默跳过需求核对。"
+        ))
+    })?;
+    let raw_prompt = args
+        .get("handoff_prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut missing: Vec<String> = Vec::new();
+    for e in open_tasks.iter().chain(awaiting.iter()) {
+        let rid = e.get("req_id").and_then(Value::as_str).unwrap_or("");
+        let marker = format!("[{rid}]");
+        let prev = e.get("preview").and_then(Value::as_str).unwrap_or("");
+        let in_archive = archive_text.contains(&marker);
+        let in_prompt = raw_prompt.contains(&marker);
+        if !in_archive || !in_prompt {
+            let where_missing = match (in_archive, in_prompt) {
+                (false, false) => "档案与 handoff_prompt 均缺",
+                (false, true) => "档案缺",
+                (true, false) => "handoff_prompt 缺",
+                (true, true) => "",
+            };
+            missing.push(format!("{marker}（{where_missing}；preview={prev}）"));
+        }
+    }
+    if !missing.is_empty() {
+        return Err(Error::new(format!(
+            "交接被拒绝（老板需求账本）：以下未闭环 task/await_user 条目的 marker 必须同时出现在目标档案与 handoff_prompt 中。缺失条目：{}。目标档案绝对路径：{}。请把 marker 写入档案『下一步』（或『待拍板』）对应条目及 handoff_prompt 后重试；已完成项先用 record_task_induction(requirement_updates=...) 凭真实非空 evidence_paths 标 done。",
+            missing.join("；"),
+            goal_archive_path
+        )));
+    }
+    Ok(())
+}
+
 /// `toolRequestWindowSwitch(args)` with an injected runtime (see `SwitchRuntime`).
 pub fn tool_request_window_switch_with(
     paths: &Paths,
@@ -586,17 +671,12 @@ pub fn tool_request_window_switch_with(
         )));
     }
 
-    let caller = assert_main_caller(
-        paths,
-        &mut state,
-        &cur_id,
-        "交班",
-        &CallerMatcher::Switch {
-            session_id: cur_id.clone(),
-            prompt: prompt.clone(),
-            dry_run,
-        },
-    )?;
+    let caller_matcher = CallerMatcher::Switch {
+        session_id: cur_id.clone(),
+        prompt: prompt.clone(),
+        dry_run,
+    };
+    let caller = assert_main_caller(paths, &mut state, &cur_id, "交班", &caller_matcher)?;
 
     let mut session_info: Option<Value> = None;
     let mut pinned_instance: Option<ServerInstance> = None;
@@ -770,6 +850,16 @@ pub fn tool_request_window_switch_with(
     };
     let goal_archive =
         resolve_goal_archive(&project_root, archive_param.as_deref(), Some(&goal_id))?;
+    if cfg.governance_enabled && cfg.boss_requirement_guard_enabled() {
+        check_boss_requirements_before_switch(
+            paths,
+            &state,
+            &cur_id,
+            &goal_id,
+            &goal_archive,
+            args,
+        )?;
+    }
     let mut goal_fields = inherited;
     goal_fields.insert("id".into(), Value::String(goal_id.clone()));
     goal_fields.insert("project_root".into(), Value::String(project_root.clone()));
@@ -1096,6 +1186,7 @@ pub fn tool_request_window_switch_with(
         .filter(|v| !v.is_null())
         .cloned();
     let capsule_status_value = capsule_status_view(manifest_arg.as_ref());
+    let view = crate::caller::provenance_view_for(paths, &cur_id, &caller_matcher, now);
     let prev_opt = update_state_try(
         paths,
         &UpdateOptions {
@@ -1393,7 +1484,17 @@ pub fn tool_request_window_switch_with(
             if s.current.as_deref() == Some(cur_id.as_str()) {
                 s.current = None;
             }
+            commit_caller_proof_in_lock(
+                paths,
+                s,
+                &cur_id,
+                &caller.call_id,
+                &caller_matcher,
+                &view,
+                now,
+            )?;
             Ok(PrevSnapshot {
+                caller_call_id: caller.call_id.clone(),
                 prev_status,
                 prev_current,
                 prev_handoff_owner,

@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::caller::{CallerMatcher, assert_main_caller};
+use crate::caller::{CallerMatcher, assert_main_caller_allow_subagents};
 use crate::error::{Error, Result};
 use crate::js::{format_js_number, js_number, js_string, js_truthy, slice_utf16};
 use crate::lock::{UpdateOptions, update_state_try};
@@ -14,6 +14,14 @@ use crate::time_util::{iso8601_utc_ms, now_ms};
 use super::support::{get_prop, resolve_target_session};
 
 const DEFAULT_REASON: &str = "用户叫停换窗";
+
+/// Single-source `minutes` normalization shared by `tool_defer_handoff` and `CallerMatcher::Defer`:
+/// omitted/null/0/non-finite -> 60, clamped to 1..=1440.
+pub fn normalize_defer_minutes(raw: Option<&Value>) -> f64 {
+    let n = raw.map(js_number).unwrap_or(f64::NAN);
+    let base = if n.is_finite() && n != 0.0 { n } else { 60.0 };
+    base.clamp(1.0, 24.0 * 60.0)
+}
 
 /// `toolDeferHandoff(args)` (mcp-server.mjs:703-735).
 pub fn tool_defer_handoff(paths: &Paths, args: &Value) -> Result<Value> {
@@ -29,16 +37,7 @@ pub fn tool_defer_handoff(paths: &Paths, args: &Value) -> Result<Value> {
         );
         return Ok(Value::Object(map));
     }
-    let raw_minutes = match get_prop(args, "minutes") {
-        Some(v) => js_number(v),
-        None => f64::NAN,
-    };
-    let minutes_or_default = if raw_minutes != 0.0 && !raw_minutes.is_nan() {
-        raw_minutes
-    } else {
-        60.0
-    };
-    let minutes = minutes_or_default.clamp(1.0, 24.0 * 60.0);
+    let minutes = normalize_defer_minutes(get_prop(args, "minutes"));
     let until = now_ms() as f64 + minutes * 60000.0;
     let reason_raw = match get_prop(args, "reason") {
         Some(v) if js_truthy(v) => js_string(v),
@@ -49,21 +48,24 @@ pub fn tool_defer_handoff(paths: &Paths, args: &Value) -> Result<Value> {
         None | Some(Value::Null) => None,
         Some(v) => Some(js_string(v)),
     };
-    assert_main_caller(
+    let matcher = CallerMatcher::Defer {
+        session_id: target_id.clone(),
+        reason_raw: reason_matcher,
+        minutes_raw: get_prop(args, "minutes").cloned(),
+    };
+    let caller = assert_main_caller_allow_subagents(
         paths,
         &mut state,
         &target_id,
         "暂停换窗提醒",
-        &CallerMatcher::Defer {
-            session_id: target_id.clone(),
-            reason_raw: reason_matcher,
-        },
+        &matcher,
     )?;
     let effective_reason = if reason.is_empty() {
         DEFAULT_REASON.to_string()
     } else {
         reason.clone()
     };
+    let view = crate::caller::provenance_view_for(paths, &target_id, &matcher, now_ms());
     update_state_try(
         paths,
         &UpdateOptions {
@@ -78,6 +80,15 @@ pub fn tool_defer_handoff(paths: &Paths, args: &Value) -> Result<Value> {
             sess.set_extra("skip_reason", Value::String(effective_reason.clone()));
             sess.alerts.set("soft", true);
             sess.alerts.set("stop", true);
+            crate::caller::commit_caller_proof_in_lock(
+                paths,
+                s,
+                &target_id,
+                &caller.call_id,
+                &matcher,
+                &view,
+                now_ms(),
+            )?;
             Ok(())
         },
     )?;

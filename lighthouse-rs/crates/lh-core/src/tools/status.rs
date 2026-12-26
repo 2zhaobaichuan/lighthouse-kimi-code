@@ -236,6 +236,8 @@ pub fn tool_get_context_status(paths: &Paths, args: &Value) -> Result<Value> {
             Value::String("有多个候选会话；为避免串目标，本次不在顶层选中会话，也不读取任何候选的测量值。候选列表只用于识别；请按 goal_id/goal_title 判断，再用本窗口 session_id 或唯一 goal_id 重新查询。".into()),
         );
         map.insert("continuation".into(), Value::Null);
+        map.insert("risk_consent".into(), Value::Null);
+        map.insert("boss_requirements".into(), Value::Null);
         return Ok(Value::Object(map));
     }
 
@@ -243,6 +245,7 @@ pub fn tool_get_context_status(paths: &Paths, args: &Value) -> Result<Value> {
         let mut map = Map::new();
         map.insert("healthy".into(), Value::Null);
         map.insert("status".into(), Value::String("no_session".into()));
+        map.insert("risk_consent".into(), Value::Null);
         map.insert(
             "threshold".into(),
             crate::measure::js_num_value(cfg.threshold),
@@ -256,6 +259,7 @@ pub fn tool_get_context_status(paths: &Paths, args: &Value) -> Result<Value> {
             Value::String("暂无已注册的活动会话（钩子尚未上报）。".into()),
         );
         map.insert("continuation".into(), Value::Null);
+        map.insert("boss_requirements".into(), Value::Null);
         return Ok(Value::Object(map));
     };
 
@@ -394,7 +398,7 @@ pub fn tool_get_context_status(paths: &Paths, args: &Value) -> Result<Value> {
     }
     if !subagents_running.is_empty() {
         hint.push_str(&format!(
-            " 注意：本会话有子代理正在运行或刚刚活跃（{}），子代理回合不会触发换窗提醒；此时交班/暂停会被拒绝；已完成的回合会按终止证据自动回收，证据不足或仍在运行时保持阻断。",
+            " 注意：本会话有子代理正在运行或刚刚活跃（{}），子代理回合不会触发换窗提醒；真正交班（request_window_switch）仍会被拒绝，暂停提醒（defer_handoff）与登记老板原话持续指令（record_continuation_directive）仍可调用；默认主窗口应结束本回合或用 TaskOutput 等子代理完成（老板批准并行除外），已完成的回合会按终止证据自动回收，证据不足或仍在运行时保持阻断。",
             subagents_running.join("、")
         ));
     }
@@ -519,5 +523,29 @@ pub fn tool_get_context_status(paths: &Paths, args: &Value) -> Result<Value> {
         }
     };
     map.insert("continuation".into(), continuation_val);
+    let rc_goal_id = goal
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let rc_summary = crate::risk_consent::risk_consent_summary(
+        state
+            .goals
+            .get(&rc_goal_id)
+            .and_then(|g| g.get("risk_consent")),
+        &rc_goal_id,
+        now_ms(),
+        crate::risk_consent::goal_is_completed(&state, &rc_goal_id),
+    );
+    map.insert("risk_consent".into(), rc_summary);
+    let boss_req_json = crate::governance::boss_reqs::boss_requirements_status_json(
+        &state,
+        paths,
+        &target_id,
+        &rc_goal_id,
+        now_ms(),
+        cfg.governance_enabled && cfg.boss_requirement_guard_enabled(),
+    );
+    map.insert("boss_requirements".into(), boss_req_json);
     Ok(Value::Object(map))
 }

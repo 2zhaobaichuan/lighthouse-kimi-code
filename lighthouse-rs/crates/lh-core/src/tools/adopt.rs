@@ -147,18 +147,14 @@ pub fn tool_adopt_handoff(paths: &Paths, args: &Value) -> Result<Value> {
             "交接 {handoff_id} 属于 {rec_root}，当前会话项目是 {project_root}；拒绝跨项目绑定。"
         )));
     }
-    assert_main_caller(
-        paths,
-        &mut state,
-        &target_id,
-        "人工接力目标绑定",
-        &CallerMatcher::Adopt {
-            session_id: target_id.clone(),
-            handoff_id: handoff_id.clone(),
-        },
-    )?;
+    let matcher = CallerMatcher::Adopt {
+        session_id: target_id.clone(),
+        handoff_id: handoff_id.clone(),
+    };
+    let caller = assert_main_caller(paths, &mut state, &target_id, "人工接力目标绑定", &matcher)?;
 
     let rec_previous_to = rec.get("to").filter(|v| js_truthy(v)).cloned();
+    let view = crate::caller::provenance_view_for(paths, &target_id, &matcher, now_ms());
 
     let adopted_opt = update_state_try(
         paths,
@@ -402,6 +398,15 @@ pub fn tool_adopt_handoff(paths: &Paths, args: &Value) -> Result<Value> {
                     s.current = Some(target_id.clone());
                 }
             }
+            crate::caller::commit_caller_proof_in_lock(
+                paths,
+                s,
+                &target_id,
+                &caller.call_id,
+                &matcher,
+                &view,
+                now_ms(),
+            )?;
             Ok(adopted)
         },
     )?;
