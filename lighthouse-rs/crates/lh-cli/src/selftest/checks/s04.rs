@@ -364,17 +364,40 @@ pub fn run(ctx: &mut Ctx) {
         "minutes": 5,
         "reason": "subagent",
     });
+    // 老板新拍板（2026-12-25）：子代理运行中主会话仍可 defer_handoff 暂停提醒，真实交班（051）仍拒。
     record_defer_call(&ctx.home, SESSION_NOGATE, &defer_busy);
     let defer_busy_run = ctx.mcp(&[tool_call(36, "defer_handoff", defer_busy)]);
     let r36 = defer_busy_run.tool(36);
+    let defer_ok = !r36.is_error
+        && r36
+            .json
+            .as_ref()
+            .and_then(|j| j.get("ok"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        && json_str(r36.json.as_ref(), "skip_until").is_some_and(|s| !s.is_empty());
+    let persisted_skip = lh_core::load_state(&ctx.paths)
+        .ok()
+        .and_then(|st| {
+            st.sessions
+                .get(SESSION_NOGATE)
+                .and_then(|sess| sess.get_extra("skip_until").cloned())
+                .and_then(|v| v.as_f64())
+        })
+        .is_some_and(|ms| ms > now_ms() as f64);
     ctx.check_n(
         52,
-        r36.is_error && r36.text.contains("子代理正在运行"),
+        defer_ok && persisted_skip,
         truncate_chars(&r36.text, 220),
     );
     update_locked(&ctx.paths, |s| {
         if let Some(sess) = s.sessions.get_mut(SESSION_NOGATE) {
             sess.subagents.clear();
+            // Restore shared fixture session baseline after check 52's now-successful defer_handoff
+            // (skip_until / skip_reason / alerts) so later §7 checks on SESSION_NOGATE are unaffected.
+            sess.set_extra("skip_until", Value::from(0));
+            sess.set_extra("skip_reason", Value::Null);
+            sess.alerts = lh_core::Alerts::default();
         }
     });
 

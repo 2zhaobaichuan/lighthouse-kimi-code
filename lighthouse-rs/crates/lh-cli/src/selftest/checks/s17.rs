@@ -20,7 +20,10 @@ use crate::selftest::checks::common::{
 use crate::selftest::ctx::Ctx;
 use crate::selftest::fixture::{archive_text, default_goal_archive, default_goal_id};
 use crate::selftest::support::now_ms;
-use crate::selftest::support::wire::{append_wire_record, record_adopt_call, record_switch_call};
+use crate::selftest::support::wire::{
+    append_switch_wire_for_tcid, append_wire_record, record_adopt_call, record_switch_call,
+    record_switch_pre_only,
+};
 use crate::selftest::support::{McpChild, tool_call};
 
 fn register_into(ctx: &Ctx, session: &str, cwd: &str, channel: &str) -> lh_core::Result<()> {
@@ -763,6 +766,8 @@ pub fn run(ctx: &mut Ctx) {
     );
 
     // ---- 254: delayed caller proof is found by bounded wait ----
+    // Real host order: Pre hook provenance (with tool_call_id) is recorded synchronously BEFORE MCP
+    // tools/call; the agent wire tool.call flushes asynchronously afterwards (150ms delay here).
     let race_session = "session_caller_race";
     let race_args = json!({
         "session_id": race_session,
@@ -775,11 +780,12 @@ pub fn run(ctx: &mut Ctx) {
     });
     mk_session(&home, race_session, &child_s, 1000);
     let _ = ctx.hook("user-prompt-submit", &json!({"session_id": race_session}));
+    let race_tc = record_switch_pre_only(&home, race_session, &race_args, now_ms());
     let mut race_child = McpChild::spawn(&home, &ctx.mcp_exe, &[]);
     race_child.send_json(&tool_call(1706, "request_window_switch", race_args.clone()));
     race_child.close_stdin();
     thread::sleep(Duration::from_millis(150));
-    record_switch_call(&home, race_session, &race_args);
+    append_switch_wire_for_tcid(&home, race_session, &race_args, &race_tc, now_ms());
     let raced = race_child.finish_mcp(30_000);
     let race_result = raced.tool(1706);
     ctx.check_n(
