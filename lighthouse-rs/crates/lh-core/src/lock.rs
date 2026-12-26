@@ -205,7 +205,19 @@ pub struct UpdateOptions {
     pub required: bool,
 }
 
+struct StateLockGuard<'a> {
+    paths: &'a Paths,
+    owner: String,
+}
+
+impl Drop for StateLockGuard<'_> {
+    fn drop(&mut self) {
+        release_state_lock(self.paths, &self.owner);
+    }
+}
+
 /// `updateState` (lib.mjs:379-397): lock → load → prune → mutate → prune → save → release.
+/// Lock release is guarded by RAII so panics unwinding out of `mutator` never strand `state.lock`.
 /// Returns `Ok(None)` when a non-required caller hits a lock timeout (fail-open).
 pub fn update_state<T, F>(paths: &Paths, opts: &UpdateOptions, mutator: F) -> Result<Option<T>>
 where
@@ -222,20 +234,17 @@ where
         log(paths, "state lock timeout; skip update");
         return Ok(None);
     };
-    let outcome = (|| -> Result<T> {
-        let mut state = load_state(paths)?;
-        prune_state(&mut state, now_ms());
-        let result = mutator(&mut state);
-        prune_state(&mut state, now_ms());
-        save_state(paths, &state)?;
-        Ok(result)
-    })();
-    release_state_lock(paths, &owner);
-    outcome.map(Some)
+    let _guard = StateLockGuard { paths, owner };
+    let mut state = load_state(paths)?;
+    prune_state(&mut state, now_ms());
+    let result = mutator(&mut state);
+    prune_state(&mut state, now_ms());
+    save_state(paths, &state)?;
+    Ok(Some(result))
 }
 
 /// Like [`update_state`], but the mutator may fail: an `Err` aborts before `save_state`, so
-/// the on-disk state is left untouched (the lock is still released).
+/// the on-disk state is left untouched (the lock is still released, including on panic unwind).
 pub fn update_state_try<T, F>(paths: &Paths, opts: &UpdateOptions, mutator: F) -> Result<Option<T>>
 where
     F: FnOnce(&mut crate::state::State) -> Result<T>,
@@ -251,14 +260,11 @@ where
         log(paths, "state lock timeout; skip update");
         return Ok(None);
     };
-    let outcome = (|| -> Result<T> {
-        let mut state = load_state(paths)?;
-        prune_state(&mut state, now_ms());
-        let result = mutator(&mut state)?;
-        prune_state(&mut state, now_ms());
-        save_state(paths, &state)?;
-        Ok(result)
-    })();
-    release_state_lock(paths, &owner);
-    outcome.map(Some)
+    let _guard = StateLockGuard { paths, owner };
+    let mut state = load_state(paths)?;
+    prune_state(&mut state, now_ms());
+    let result = mutator(&mut state)?;
+    prune_state(&mut state, now_ms());
+    save_state(paths, &state)?;
+    Ok(Some(result))
 }
