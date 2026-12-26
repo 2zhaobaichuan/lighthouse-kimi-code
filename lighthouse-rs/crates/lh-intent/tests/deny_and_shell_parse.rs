@@ -1670,7 +1670,7 @@ fn r14_f_r2_9b_env_split_inner_env_options_deny_cases() {
         ("env -S '--' npm publish", "publish"),
         ("env -S '--' cargo add serde", "dependency_change"),
         (
-            "env -S '--' tee C:/Users/旷世X/AppData/Local/Temp/lh-r14-rev-r2-p4/wtest/.env",
+            "env -S '--' tee C:/Users/tester/AppData/Local/Temp/lh-r14-rev-r2-p4/wtest/.env",
             "credential_write",
         ),
         ("env -S '--' git reset --hard HEAD~1", "reset_hard"),
@@ -1847,7 +1847,7 @@ fn r15_f_r2_9c_p5_fifteen_and_plain_env_clusters_deny() {
         ("env -S '-vC .' cargo add serde", "dependency_change"),
         ("env -S '-vC .' git reset --hard HEAD~1", "reset_hard"),
         (
-            "env -S '-vC .' tee C:/Users/旷世X/AppData/Local/Temp/lh-rev-r2-r14-p5/wtest/.env",
+            "env -S '-vC .' tee C:/Users/tester/AppData/Local/Temp/lh-rev-r2-r14-p5/wtest/.env",
             "credential_write",
         ),
         ("env -S '-vC .' env -S '--' git push", "git_push"),
@@ -1873,7 +1873,7 @@ fn r15_f_r2_9c_p5_fifteen_and_plain_env_clusters_deny() {
         ("env -vC . git reset --hard HEAD~1", "reset_hard"),
         ("env -iu HOME cargo add serde", "dependency_change"),
         (
-            "env -ivC . tee C:/Users/旷世X/AppData/Local/Temp/lh-r15-pre-batch-cand/wtest/.env",
+            "env -ivC . tee C:/Users/tester/AppData/Local/Temp/lh-r15-pre-batch-cand/wtest/.env",
             "credential_write",
         ),
         ("env - git push", "git_push"),
