@@ -124,6 +124,40 @@ pub fn soft_reminder(
     .join("\n"))
 }
 
+/// Subagent-running over-threshold UserPromptSubmit reminder: yield turn or TaskOutput instead of
+/// switch tools that are refused while subagents run.
+pub fn subagent_wait_ups_message(
+    pct: Option<f64>,
+    count: usize,
+    ids: &str,
+    session_id: &str,
+) -> String {
+    [
+        "【灯塔子代理等待提醒】上下文已超阈值，且有后台子代理运行中。".to_string(),
+        format!(
+            "当前上下文约 {}%，有 {count} 个后台子代理运行中（{ids}）。此时交班会因子代理在跑被拒绝；也不要继续刷工具把上下文冲向自动压缩。",
+            pct_text(pct)
+        ),
+        "请立即用一句简短进度说明结束本回合（主窗口 Stop 已放行），等子代理完成后宿主自动唤醒、届时再正常换窗；也可调用 TaskOutput 阻塞等待子代理结果。".to_string(),
+        format!("如需暂停本窗口的换窗提醒，可调用 defer_handoff(session_id=\"{session_id}\")（主会话在子代理运行期间也可调用，暂停期间不再提醒）。"),
+    ]
+    .join("\n")
+}
+
+/// Subagent-running stale-measurement UserPromptSubmit reminder: never claims over-threshold and
+/// never points to switch tools while subagents are running.
+pub fn subagent_stale_ups_message(count: usize, ids: &str, session_id: &str) -> String {
+    [
+        "【灯塔子代理等待提醒】上下文测量已过期（无法确认当前健康状态）且有后台子代理运行中。".to_string(),
+        format!(
+            "当前有 {count} 个后台子代理运行中（{ids}）。测量过期不等于健康，不要继续刷工具把上下文冲向压缩，也不要发起会被拒绝的交班。"
+        ),
+        "请立即用一句简短进度说明结束本回合（主窗口 Stop 已放行），等子代理完成后宿主自动唤醒并恢复测量；也可调用 TaskOutput 阻塞等待子代理结果。".to_string(),
+        format!("如需暂停本窗口的换窗提醒，可调用 defer_handoff(session_id=\"{session_id}\")（主会话在子代理运行期间也可调用，暂停期间不再提醒）。"),
+    ]
+    .join("\n")
+}
+
 /// `unknownLimitMessage(m, cfg, sessionId)` (context-guard.mjs:110-118).
 pub fn unknown_limit_message(m: &MeasureResult, session_id: &str) -> String {
     let model = m
@@ -220,6 +254,18 @@ pub fn stale_stop_block_message(
         handoff_instructions(session_id, cwd, sess)?,
     ]
     .join("\n"))
+}
+
+/// R13 Stop `boss_requirement_unreviewed` block reason (`exit 2` stderr, same contract as hard_stop).
+pub fn boss_requirement_unreviewed_stop_message(details: &str) -> String {
+    let list_part = if details.trim().is_empty() {
+        "（未处置 req_id 明细请调 get_context_status.boss_requirements 查看）".to_string()
+    } else {
+        format!("未处置 req_id 与 preview（最多列前 6 条）：{details}")
+    };
+    format!(
+        "【灯塔老板需求账本 · 未核实要求拦截】本回合尚有老板真实输入未核实分类（unreviewed），不能带着未核实老板要求直接结束。{list_part}。请在本回合调用 record_task_induction（传 session_id、schema 必填归纳空数组 verbatim_items/explicit_constraints/inferred/missing/tasks/excluded=[]，以及 requirement_updates 数组）逐条处置：需开发标 disposition=\"task\" 并先把 [req_id] 写进目标档案『下一步』合适位置后填 plan_ref 与 acceptance；纯问答标 disposition=\"answered\" 填 reason；明确不纳入标 disposition=\"excluded\" 填非空 reason（并在汇报中说明）；需老板拍板标 disposition=\"await_user\" 写清问题 reason。完成处置使 unreviewed=0 后立即放行；若本回合仍不处置，同一 prompt 本闸最多只拦这一次（下一次 Stop 放行，新用户 prompt 后复位）。\n"
+    )
 }
 
 pub const L15_REMINDER_MARKER: &str = "【灯塔自动提醒 · 非用户输入】";

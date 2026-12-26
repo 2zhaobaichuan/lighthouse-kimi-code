@@ -22,7 +22,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use crate::HookOutcome;
 use crate::messages::{
     activation_message, soft_reminder, stale_measure_message, stale_stop_block_message,
-    stop_block_message, unknown_limit_message,
+    stop_block_message, subagent_stale_ups_message, subagent_wait_ups_message,
+    unknown_limit_message,
 };
 
 const HOOK_UPDATE_OPTIONS: UpdateOptions = UpdateOptions {
@@ -199,7 +200,50 @@ fn subagent_channel(
     Ok(HookOutcome::ok())
 }
 
+/// Unified Pre provenance tail wrapper: covers EVERY Pre `exit_code == 0` allow return path
+/// (including `!project_on` early return) and never records on Pre `exit_code != 0` blocks.
+/// On real proof-write failure converts Pre to `exit_code = 2` (fail-closed before tool execution).
 pub(crate) fn run_hook_inner(
+    channel: &str,
+    payload: &Value,
+    paths: &Paths,
+    now: i64,
+) -> Result<HookOutcome> {
+    let dispatched = run_hook_dispatch(channel, payload, paths, now);
+    if channel != "pre-tool-use" {
+        return dispatched;
+    }
+    if let Ok(out) = &dispatched
+        && out.exit_code != 0
+    {
+        return dispatched;
+    }
+    let Some(session_id) = sid_of(payload) else {
+        return dispatched;
+    };
+    match lh_core::caller::record_pending_caller_tool_call(paths, &session_id, payload, now) {
+        Ok(()) => dispatched,
+        Err(err) => {
+            log(
+                paths,
+                &format!(
+                    "caller-provenance-record-failed {session_id} exit2 {}",
+                    err.message()
+                ),
+            );
+            Ok(HookOutcome {
+                exit_code: 2,
+                stdout: String::new(),
+                stderr: format!(
+                    "来源凭据登记写盘失败，为防冒充已阻止本次工具执行，请稍后重试（{}）。\n",
+                    err.message()
+                ),
+            })
+        }
+    }
+}
+
+fn run_hook_dispatch(
     channel: &str,
     payload: &Value,
     paths: &Paths,
@@ -288,6 +332,7 @@ pub(crate) fn run_hook_inner(
         }
     }
 
+    let mut post_stdout = String::new();
     if channel == "post-tool-use" {
         let l15_hook = catch_unwind(AssertUnwindSafe(|| {
             crate::l15_guard::maybe_run_l15_post_tool_use(
@@ -322,6 +367,50 @@ pub(crate) fn run_hook_inner(
                 &format!("l10-gov-steer post-tool-use panic {}", session_id),
             );
         }
+        let boss_req_hook = catch_unwind(AssertUnwindSafe(|| {
+            crate::boss_req_steer::maybe_run_boss_req_post_tool_use(
+                paths,
+                &session_id,
+                sess0.as_ref(),
+                payload,
+                &cfg,
+                project_on,
+                now,
+            );
+        }));
+        if boss_req_hook.is_err() {
+            log(
+                paths,
+                &format!("boss-req-steer post-tool-use panic {}", session_id),
+            );
+        }
+        // R8 subagent wait guard runs at PostToolUse (exact tool_call_id wire ownership) and returns
+        // at most one hookSpecificOutput JSON object via stdout; L15/gov_steer Post helpers return ()
+        // and only use loopback HTTP `/steer` + `state.json`, never process stdout.
+        let wait_post = catch_unwind(AssertUnwindSafe(|| {
+            crate::subagent_wait::post_tool_wait_intervention(
+                paths,
+                &session_id,
+                &cfg,
+                payload,
+                now,
+            )
+        }));
+        match wait_post {
+            Ok(Ok(Some(outcome))) => {
+                post_stdout = outcome.stdout;
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => {
+                log(
+                    paths,
+                    &format!("subagent-wait post error {} {}", session_id, err.message()),
+                );
+            }
+            Err(_) => {
+                log(paths, &format!("subagent-wait post panic {}", session_id));
+            }
+        }
     }
 
     // Subagent isolation skips context/stop/compaction/unknown channels as before, but NEVER skips
@@ -351,33 +440,37 @@ pub(crate) fn run_hook_inner(
                 ids.join(",")
             ),
         );
-        return Ok(HookOutcome::ok());
+        return Ok(HookOutcome {
+            exit_code: 0,
+            stdout: post_stdout,
+            stderr: String::new(),
+        });
     }
 
     if channel == "pre-tool-use" {
-        if !cfg.governance_enabled || !project_on {
-            return Ok(HookOutcome::ok());
-        }
-        let Some(disk_cwd_ref) = disk_cwd.as_deref() else {
-            return Ok(HookOutcome::ok());
-        };
-        let project_root = project_root_from_cwd(disk_cwd_ref);
-        let gov = catch_unwind(AssertUnwindSafe(|| {
-            hook_pre_tool_use(paths, &snap, &session_id, &project_root, &cfg, payload, now)
-        }));
-        let outcome: PreToolOutcome = match gov {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(err)) => {
-                log(
-                    paths,
-                    &format!("governance error pre-tool-use: {}", err.message()),
-                );
-                PreToolOutcome::ok()
+        let outcome: PreToolOutcome = if cfg.governance_enabled
+            && let Some(disk_cwd_ref) = disk_cwd.as_deref()
+        {
+            let project_root = project_root_from_cwd(disk_cwd_ref);
+            let gov = catch_unwind(AssertUnwindSafe(|| {
+                hook_pre_tool_use(paths, &snap, &session_id, &project_root, &cfg, payload, now)
+            }));
+            match gov {
+                Ok(Ok(outcome)) => outcome,
+                Ok(Err(err)) => {
+                    log(
+                        paths,
+                        &format!("governance error pre-tool-use: {}", err.message()),
+                    );
+                    PreToolOutcome::ok()
+                }
+                Err(_) => {
+                    log(paths, "governance error pre-tool-use: panic");
+                    PreToolOutcome::ok()
+                }
             }
-            Err(_) => {
-                log(paths, "governance error pre-tool-use: panic");
-                PreToolOutcome::ok()
-            }
+        } else {
+            PreToolOutcome::ok()
         };
         if outcome.block {
             return Ok(HookOutcome {
@@ -399,7 +492,11 @@ pub(crate) fn run_hook_inner(
         && sess0.is_some()
         && (now as f64) - last_persist < 10000.0
     {
-        return Ok(HookOutcome::ok());
+        return Ok(HookOutcome {
+            exit_code: 0,
+            stdout: post_stdout,
+            stderr: String::new(),
+        });
     }
 
     let need_measure = project_on && matches!(channel, "user-prompt-submit" | "stop" | "heartbeat");
@@ -426,6 +523,18 @@ pub(crate) fn run_hook_inner(
         None
     };
     let mut gov_panic = false;
+    let mut risk_ups_line: Option<String> = None;
+    let mut boss_ups_line: Option<String> = None;
+    let mut boss_compact_ups_line: Option<String> = None;
+    let mut stop_unreviewed_count: usize = 0usize;
+    let mut boss_stop_detail: String = String::new();
+    let is_subagent_hook_payload = non_main_transcript_agent(payload).is_some()
+        || agent_name_of(payload).is_some_and(|a| a != "main");
+    let is_real_non_steer_prompt = !lh_core::governance::hook::is_steer_payload(payload)
+        && lh_core::governance::hook::message_text_of(payload)
+            .as_deref()
+            .map(lh_core::governance::hook::is_real_user_text)
+            .unwrap_or(false);
     let update_result = update_state(paths, &HOOK_UPDATE_OPTIONS, |s| -> Option<MutatorResult> {
         if let Err(err) = register_session(
             s,
@@ -440,6 +549,97 @@ pub(crate) fn run_hook_inner(
         }
         if !s.sessions.contains_key(&session_id) {
             return None;
+        }
+        let pre_can_prompt = project_on
+            && s.sessions
+                .get(&session_id)
+                .map(|se| se.status == SessionStatus::Active && !skip_truthy_for(se))
+                .unwrap_or(false);
+        let pre_goal_id = s
+            .sessions
+            .get(&session_id)
+            .and_then(|se| se.goal_id())
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(str::to_string);
+        if channel == "user-prompt-submit"
+            && cfg.governance_enabled
+            && pre_can_prompt
+            && !is_subagent_hook_payload
+            && is_real_non_steer_prompt
+            && let Some(gid) = &pre_goal_id
+        {
+            risk_ups_line = lh_core::risk_consent::risk_consent_ups_line(s, gid, now);
+            if cfg.boss_requirement_guard_enabled() {
+                if let Err(err) = lh_core::governance::boss_reqs::reconcile_goal_boss_reqs_in_state(
+                    s,
+                    paths,
+                    &session_id,
+                    gid,
+                    now,
+                ) {
+                    log(
+                        paths,
+                        &format!(
+                            "boss-req-ups-reconcile-error {session_id} {}",
+                            err.message()
+                        ),
+                    );
+                }
+                let entries = lh_core::governance::boss_reqs::stored_boss_reqs_entries(s, gid);
+                boss_ups_line = lh_core::governance::boss_reqs::boss_reqs_ups_line(&entries, 6);
+                let compact_pending = s
+                    .sessions
+                    .get(&session_id)
+                    .and_then(|se| se.get_extra("boss_req_compact_pending"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if compact_pending {
+                    boss_compact_ups_line =
+                        lh_core::governance::boss_reqs::boss_reqs_compact_ups_line(&entries);
+                    if let Some(se) = s.sessions.get_mut(&session_id) {
+                        se.extra.remove("boss_req_compact_pending");
+                    }
+                }
+            }
+        }
+        if channel == "stop"
+            && cfg.governance_enabled
+            && pre_can_prompt
+            && cfg.boss_requirement_guard_enabled()
+            && !is_subagent_hook_payload
+            && let Some(gid) = &pre_goal_id
+        {
+            if let Err(err) = lh_core::governance::boss_reqs::reconcile_goal_boss_reqs_in_state(
+                s,
+                paths,
+                &session_id,
+                gid,
+                now,
+            ) {
+                log(
+                    paths,
+                    &format!(
+                        "boss-req-stop-reconcile-error {session_id} {}",
+                        err.message()
+                    ),
+                );
+            }
+            let entries = lh_core::governance::boss_reqs::stored_boss_reqs_entries(s, gid);
+            let unrev = lh_core::governance::boss_reqs::unreviewed_entries(&entries);
+            stop_unreviewed_count = unrev.len();
+            boss_stop_detail = unrev
+                .iter()
+                .take(6)
+                .map(|e| {
+                    format!(
+                        "[{}] {}",
+                        e.get("req_id").and_then(Value::as_str).unwrap_or(""),
+                        e.get("preview").and_then(Value::as_str).unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("；");
         }
         let sess = s
             .sessions
@@ -664,6 +864,15 @@ pub(crate) fn run_hook_inner(
                 Ok(gov_lines) => out.gov_lines.extend(gov_lines),
                 Err(_) => gov_panic = true,
             }
+            if let Some(line) = risk_ups_line.take() {
+                out.gov_lines.push(line);
+            }
+            if let Some(line) = boss_ups_line.take() {
+                out.gov_lines.push(line);
+            }
+            if let Some(line) = boss_compact_ups_line.take() {
+                out.gov_lines.push(line);
+            }
         }
 
         if channel == "stop"
@@ -727,7 +936,7 @@ pub(crate) fn run_hook_inner(
         if channel == "stop" && cfg.governance_enabled && project_on && can_prompt {
             let core_blocked = out.block;
             let gov = catch_unwind(AssertUnwindSafe(|| {
-                hook_stop_governance(&mut *sess, &cfg, now, core_blocked)
+                hook_stop_governance(&mut *sess, &cfg, now, core_blocked, stop_unreviewed_count)
             }));
             match gov {
                 Ok(gov_result) => {
@@ -760,6 +969,7 @@ pub(crate) fn run_hook_inner(
         }
         if channel == "post-compact" {
             sess.set_extra("last_compaction_at", Value::from(now));
+            sess.set_extra("boss_req_compact_pending", Value::Bool(true));
             let after = field(payload, &["estimatedTokenCount", "estimated_token_count"])
                 .map(js_number)
                 .unwrap_or(f64::NAN);
@@ -881,7 +1091,11 @@ pub(crate) fn run_hook_inner(
     })?;
 
     let Some(Some(result)) = update_result else {
-        return Ok(HookOutcome::ok());
+        return Ok(HookOutcome {
+            exit_code: 0,
+            stdout: post_stdout,
+            stderr: String::new(),
+        });
     };
     let out = result.out;
     let sess = result.sess;
@@ -920,17 +1134,42 @@ pub(crate) fn run_hook_inner(
         if out.soft
             && let Some(mm) = &m
         {
-            lines.push(soft_reminder(mm, &session_id, cwd.as_deref(), &sess)?);
+            if !subagents_running.is_empty() {
+                let ids: Vec<&str> = subagents_running
+                    .iter()
+                    .map(|mk| mk.agent_id.as_str())
+                    .collect();
+                lines.push(subagent_wait_ups_message(
+                    mm.pct,
+                    subagents_running.len(),
+                    &ids.join("、"),
+                    &session_id,
+                ));
+            } else {
+                lines.push(soft_reminder(mm, &session_id, cwd.as_deref(), &sess)?);
+            }
         }
         if out.stale_remind
             && let Some(mm) = &m
         {
-            lines.push(stale_measure_message(
-                mm,
-                &session_id,
-                cwd.as_deref(),
-                &sess,
-            )?);
+            if !subagents_running.is_empty() {
+                let ids: Vec<&str> = subagents_running
+                    .iter()
+                    .map(|mk| mk.agent_id.as_str())
+                    .collect();
+                lines.push(subagent_stale_ups_message(
+                    subagents_running.len(),
+                    &ids.join("、"),
+                    &session_id,
+                ));
+            } else {
+                lines.push(stale_measure_message(
+                    mm,
+                    &session_id,
+                    cwd.as_deref(),
+                    &sess,
+                )?);
+            }
         }
         for line in &out.gov_lines {
             lines.push(line.clone());
@@ -952,6 +1191,9 @@ pub(crate) fn run_hook_inner(
                     "hard_stop" => {
                         "已判定 hard_stop，必须向用户说明并停下（本回合已拦一次；下一次用户输入后可再判）。\n"
                             .to_string()
+                    }
+                    "boss_requirement_unreviewed" => {
+                        crate::messages::boss_requirement_unreviewed_stop_message(&boss_stop_detail)
                     }
                     _ => "写集审计：strict 模式存在未处理的阻断类违规（out_of_scope / unbatched_write / task_total_exceeded）。请用 declare_write_scope（含 extend_of）纳入路径、begin_write_batch 申报并用 record_scope_evidence 结清，或按用户确认回滚越界改动；跨出声明边界属 C 级，需询问用户。\n".to_string(),
                 };
@@ -1026,7 +1268,11 @@ pub(crate) fn run_hook_inner(
         log(paths, &format!("session-end {}", session_id));
         return Ok(HookOutcome::ok());
     }
-    Ok(HookOutcome::ok())
+    Ok(HookOutcome {
+        exit_code: 0,
+        stdout: post_stdout,
+        stderr: String::new(),
+    })
 }
 
 fn skip_truthy_for(sess: &Session) -> bool {
