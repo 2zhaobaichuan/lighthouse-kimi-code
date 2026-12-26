@@ -17,7 +17,7 @@ use lh_cli::sha256::sha256_hex;
 mod node280_ref;
 
 const FORMAL_MANIFEST_SHA: &str =
-    "62fcfedbec46eafaa9e9f8e2185ed1d95fb08503f473fd5db5c6facd2ebe2f72";
+    "3ca4be6d76618769a5db74a42ff64bc0bbc8fc36e40b4c6a4a23c3b90254b9cc";
 const FORMAL_SYSTEM_SHA: &str = "fa7155574f9d8c6d7ba221066019b286aa7b636c5d1efd33a2b441b2c413c7fb";
 const FORMAL_LIB_MJS_SHA: &str = "5575139d33ebec932c4d856fa2b5114aa3a3953996e2c7dc99683b9eb0d33e41";
 
