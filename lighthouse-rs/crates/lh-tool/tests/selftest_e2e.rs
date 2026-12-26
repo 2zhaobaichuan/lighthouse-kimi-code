@@ -71,15 +71,37 @@ fn tail(text: &str, n: usize) -> String {
     text.chars().skip(len.saturating_sub(n)).collect()
 }
 
+fn fail_detail_summary(stdout: &str) -> String {
+    if let Ok(value) = lh_cli::serde_json::from_str::<Value>(stdout)
+        && let Some(checks) = value.get("checks").and_then(Value::as_array)
+    {
+        let failed: Vec<String> = checks
+            .iter()
+            .filter(|c| c.get("ok").and_then(Value::as_bool) != Some(true))
+            .map(|c| {
+                format!(
+                    "{}: {}",
+                    c.get("id").and_then(Value::as_str).unwrap_or("?"),
+                    c.get("detail").and_then(Value::as_str).unwrap_or("")
+                )
+            })
+            .collect();
+        if !failed.is_empty() {
+            return failed.join("\n");
+        }
+    }
+    let fails: Vec<&str> = stdout.lines().filter(|l| l.starts_with("FAIL ")).collect();
+    if fails.is_empty() {
+        format!("no FAIL lines; stdout tail={}", tail(stdout, 2000))
+    } else {
+        fails.join("\n")
+    }
+}
+
 #[test]
 fn s2_full_selftest_text() {
     let (code, stdout, stderr) = run_tool(&["selftest"], &[]);
-    assert_eq!(
-        code,
-        0,
-        "stderr={stderr}\nstdout tail={}",
-        tail(&stdout, 800)
-    );
+    assert_eq!(code, 0, "stderr={stderr}\n{}", fail_detail_summary(&stdout));
     let ids = pass_ids(&stdout);
     assert_eq!(ids.len(), 274, "PASS lines: {}", ids.len());
     assert_eq!(ids, ledger_ids(), "PASS order must equal ledger order");
@@ -119,7 +141,7 @@ fn s2_full_selftest_text() {
 #[test]
 fn s3_full_selftest_json() {
     let (code, stdout, stderr) = run_tool(&["selftest", "--json"], &[]);
-    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(code, 0, "stderr={stderr}\n{}", fail_detail_summary(&stdout));
     let json: Value =
         lh_cli::serde_json::from_str(&stdout).expect("stdout must be one JSON object");
     assert_eq!(json["mode"], "temp");
@@ -153,7 +175,7 @@ fn s3_full_selftest_json() {
 #[test]
 fn s4_keep_preserves_directory_text_and_json() {
     let (code, stdout, stderr) = run_tool(&["selftest", "--keep"], &[]);
-    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(code, 0, "stderr={stderr}\n{}", fail_detail_summary(&stdout));
     let marker = "临时目录保留（--keep）：";
     let kept = stdout
         .lines()
@@ -167,7 +189,7 @@ fn s4_keep_preserves_directory_text_and_json() {
     let _ = std::fs::remove_dir_all(&kept_path);
 
     let (code, stdout, stderr) = run_tool(&["selftest", "--keep", "--json"], &[]);
-    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(code, 0, "stderr={stderr}\n{}", fail_detail_summary(&stdout));
     let json: Value = lh_cli::serde_json::from_str(&stdout).expect("json");
     assert_eq!(json["kept"], true);
     assert_eq!(json["pass"], 302);
@@ -197,17 +219,21 @@ fn s5_concurrent_two_selftests_are_isolated() {
     let child_b = spawn();
     let out_a = child_a.wait_with_output().expect("wait a");
     let out_b = child_b.wait_with_output().expect("wait b");
+    let stdout_a = String::from_utf8_lossy(&out_a.stdout);
+    let stdout_b = String::from_utf8_lossy(&out_b.stdout);
     assert_eq!(
         out_a.status.code(),
         Some(0),
-        "stderr={}",
-        String::from_utf8_lossy(&out_a.stderr)
+        "stderr={}\n{}",
+        String::from_utf8_lossy(&out_a.stderr),
+        fail_detail_summary(&stdout_a)
     );
     assert_eq!(
         out_b.status.code(),
         Some(0),
-        "stderr={}",
-        String::from_utf8_lossy(&out_b.stderr)
+        "stderr={}\n{}",
+        String::from_utf8_lossy(&out_b.stderr),
+        fail_detail_summary(&stdout_b)
     );
     let json_a: Value = lh_cli::serde_json::from_slice(&out_a.stdout).expect("json a");
     let json_b: Value = lh_cli::serde_json::from_slice(&out_b.stdout).expect("json b");
@@ -254,7 +280,7 @@ fn s7_temp_mode_never_touches_caller_kimi_code_home() {
     assert!(!caller_home.exists());
     let caller_s = caller_home.to_string_lossy().to_string();
     let (code, stdout, stderr) = run_tool(&["selftest"], &[("KIMI_CODE_HOME", caller_s.as_str())]);
-    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(code, 0, "stderr={stderr}\n{}", fail_detail_summary(&stdout));
     assert_eq!(pass_ids(&stdout).len(), 274);
     assert_eq!(r_pass_ids(&stdout).len(), 28);
     assert_eq!(all_pass_ids(&stdout).len(), 302);
