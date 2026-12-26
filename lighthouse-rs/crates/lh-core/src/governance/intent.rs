@@ -11,7 +11,7 @@ use lh_intent::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::caller::{CallerMatcher, assert_main_caller};
+use crate::caller::{CallerMatcher, assert_main_caller, commit_caller_proof_in_lock};
 use crate::config::{IntentScope, load_config};
 use crate::error::{Error, Result};
 use crate::lock::{UpdateOptions, update_state_try};
@@ -466,6 +466,8 @@ enum ConfigSnapshot {
     Present(Vec<u8>),
 }
 
+type IntentTxOutput = (String, Map<String, Value>, Option<Value>, bool);
+
 fn snapshot_config(paths: &Paths) -> ConfigSnapshot {
     match std::fs::read(&paths.config_file) {
         Ok(bytes) => ConfigSnapshot::Present(bytes),
@@ -527,13 +529,59 @@ fn rejection_with_audit_failure(mut outcome: IntentReviewOutcome, audit_err: Str
     response_json(&outcome, None)
 }
 
-/// MCP entry: `record_intent_review`.
+fn intent_mode_of_session(sess_intent: Option<&Map<String, Value>>) -> Value {
+    sess_intent
+        .and_then(|o| o.get("mode"))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn attach_intent_response_fields(
+    mut v: Value,
+    gate: &str,
+    mode: Value,
+    intent_obj: Value,
+    asks: &BTreeMap<String, u64>,
+    must_ask_before: Value,
+) -> Value {
+    if let Some(o) = v.as_object_mut() {
+        o.insert("gate".into(), Value::String(gate.to_string()));
+        o.insert("mode".into(), mode);
+        o.insert("intent".into(), intent_obj);
+        o.insert("asks_remaining".into(), asks_to_value(asks));
+        o.insert("must_ask_before".into(), must_ask_before);
+    }
+    v
+}
+
+/// MCP entry: `record_intent_review` — single entry and single transaction for both ordinary intent
+/// reviews and optional `risk_consent` sub-transactions.
 ///
 /// Audit boundary (L10-17): an audit file proves a call was recorded (with its outcome), never
 /// that a rejected call was accepted or applied.
 pub fn tool_record_intent_review(paths: &Paths, args: &Value) -> Result<Value> {
+    let has_risk = args.get("risk_consent").is_some_and(|v| !v.is_null());
     let mut state = load_state(paths)?;
-    let (session_id, sess) = resolve_target_session(&state, args.get("session_id"))?;
+    let (session_id, sess) = match resolve_target_session(&state, args.get("session_id")) {
+        Ok(pair) => pair,
+        Err(err) if has_risk => {
+            let now0 = crate::time_util::now_ms();
+            return Ok(crate::risk_consent::risk_consent_reject_value(
+                &crate::risk_consent::RiskRejectMeta {
+                    root: None,
+                    session_id: "",
+                    goal_id: "",
+                    now: now0,
+                },
+                args,
+                err.message(),
+                Value::Null,
+                None,
+                None,
+            ));
+        }
+        Err(err) => return Err(err),
+    };
     let cfg = load_config(paths)?;
     let input = parse_intent_input(args);
     let intent_obj = read_intent_obj(&sess);
@@ -541,8 +589,54 @@ pub fn tool_record_intent_review(paths: &Paths, args: &Value) -> Result<Value> {
     let outcome = check_intent_review(&input, &ctx);
     let now = crate::time_util::now_ms();
     let project_root = session_project_root(paths, &session_id, &sess);
+    let risk_goal_id = if has_risk {
+        crate::risk_consent::bound_goal_id_of(&state, &session_id)
+    } else {
+        String::new()
+    };
 
-    if outcome.off_short_circuit {
+    let fresh_rc_summary = |st: &State| -> Value {
+        crate::risk_consent::risk_consent_summary(
+            st.goals
+                .get(&risk_goal_id)
+                .and_then(|g| g.get("risk_consent")),
+            &risk_goal_id,
+            crate::time_util::now_ms(),
+            crate::risk_consent::goal_is_completed(st, &risk_goal_id),
+        )
+    };
+    let risk_reject = |reason: &str,
+                       summary: Value,
+                       gate: &str,
+                       extra_audit: Option<Value>,
+                       note: Option<&str>| {
+        let v = crate::risk_consent::risk_consent_reject_value(
+            &crate::risk_consent::RiskRejectMeta {
+                root: project_root.as_deref(),
+                session_id: &session_id,
+                goal_id: &risk_goal_id,
+                now: crate::time_util::now_ms(),
+            },
+            args,
+            reason,
+            summary,
+            extra_audit,
+            note,
+        );
+        attach_intent_response_fields(
+            v,
+            gate,
+            intent_mode_of_session(intent_obj.as_ref()),
+            intent_obj
+                .as_ref()
+                .map(|m| Value::Object(m.clone()))
+                .unwrap_or(Value::Null),
+            &read_asks_remaining(intent_obj.as_ref()),
+            json!(outcome.must_ask_before),
+        )
+    };
+
+    if outcome.off_short_circuit && !has_risk {
         let doc = audit_document(&session_id, now, args, &outcome);
         let audit_result = match &project_root {
             Some(root) => write_audit_file(root, &session_id, now, &doc),
@@ -555,6 +649,26 @@ pub fn tool_record_intent_review(paths: &Paths, args: &Value) -> Result<Value> {
     }
 
     if !outcome.ok {
+        if has_risk {
+            let reason = outcome
+                .rejected_reason
+                .clone()
+                .unwrap_or_else(|| "意图评审未通过".to_string());
+            let summary = fresh_rc_summary(&state);
+            return Ok(risk_reject(
+                &reason,
+                summary,
+                gate_str(outcome.gate),
+                Some(json!({
+                    "intent_result": {
+                        "ok": outcome.ok,
+                        "gate": gate_str(outcome.gate),
+                        "rejected_reason": outcome.rejected_reason,
+                    }
+                })),
+                None,
+            ));
+        }
         let audit_result =
             write_rejection_audit(project_root.as_deref(), &session_id, now, args, &outcome);
         return match audit_result {
@@ -564,39 +678,147 @@ pub fn tool_record_intent_review(paths: &Paths, args: &Value) -> Result<Value> {
     }
 
     // Tool-layer read-only IO gates run after pure rules pass and before any state/config write.
+    let mode_caller_proof: RefCell<Option<(crate::caller::CallerHit, CallerMatcher)>> =
+        RefCell::new(None);
+    let mut off_note: Option<String> = None;
     let io_gate_reason: Option<String> = (|| {
-        for pv in &input.preserved_verbatim {
-            if let Err(reason) = verify_verbatim_quote(paths, &state, &session_id, &pv.verbatim) {
-                return Some(format!("preserved_verbatim 原话核验未通过：{reason}"));
+        if has_risk {
+            if risk_goal_id.trim().is_empty() {
+                return Some("无法解析当前会话绑定 goal_id".to_string());
+            }
+            if args.get("goal_id").is_some_and(|v| !v.is_null()) {
+                return Some(
+                    "risk_consent 的 goal_id 由服务端按会话绑定目标强制生成，不接受客户端传顶层 goal_id（且 risk_consent 内也不接受 goal_id 字段）"
+                        .to_string(),
+                );
+            }
+            let rc_eff = crate::risk_consent::effective_risk_consent_input(args);
+            let prev = state
+                .goals
+                .get(&risk_goal_id)
+                .and_then(|g| g.get("risk_consent"));
+            let spec = match crate::risk_consent::validate_risk_consent_input(&rc_eff, prev, now) {
+                Ok(s) => s,
+                Err(reason) => return Some(reason),
+            };
+            if let Some(q) = &spec.source_quote
+                && let Err(why) = verify_verbatim_quote(paths, &state, &session_id, q)
+            {
+                return Some(format!(
+                    "risk_consent source_quote 原话核验未通过（须为单条真实用户消息连续子串，拒绝跨段拼接/伪造及接力包/通知/hook/steer 注入文本）：{why}"
+                ));
+            }
+            if let Some(top_q) = args
+                .get("source_quote")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                && spec.source_quote.as_deref() != Some(top_q)
+                && let Err(why) = verify_verbatim_quote(paths, &state, &session_id, top_q)
+            {
+                return Some(format!(
+                    "顶层 source_quote 原话核验未通过（与内层 risk_consent.source_quote 各自独立核验）：{why}"
+                ));
             }
         }
-        if let Some(mode) = input.mode_action {
-            let target_str = mode_str(mode);
-            let quote = input.source_quote.as_deref().unwrap_or("");
-            if let Err(reason) = verify_authorization_quote(paths, &state, &session_id, quote) {
-                return Some(reason);
+        if !outcome.off_short_circuit {
+            for pv in &input.preserved_verbatim {
+                if let Err(reason) = verify_verbatim_quote(paths, &state, &session_id, &pv.verbatim)
+                {
+                    return Some(format!("preserved_verbatim 原话核验未通过：{reason}"));
+                }
             }
+            if let Some(mode) = input.mode_action {
+                let target_str = mode_str(mode);
+                let quote = input.source_quote.as_deref().unwrap_or("");
+                if let Err(reason) = verify_authorization_quote(paths, &state, &session_id, quote) {
+                    return Some(reason);
+                }
+                if !has_risk {
+                    let scope_raw = args
+                        .get("scope")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let matcher = CallerMatcher::IntentMode {
+                        session_id: session_id.clone(),
+                        mode_action: target_str.to_string(),
+                        scope_raw,
+                        source_quote: quote.to_string(),
+                    };
+                    match assert_main_caller(
+                        paths,
+                        &mut state,
+                        &session_id,
+                        "修改意图闸模式",
+                        &matcher,
+                    ) {
+                        Ok(hit) => *mode_caller_proof.borrow_mut() = Some((hit, matcher)),
+                        Err(err) => return Some(err.message().to_string()),
+                    }
+                }
+            }
+        }
+        if has_risk {
+            if outcome.off_short_circuit {
+                off_note = Some(if input.mode_action.is_some() {
+                    "intent_gate=off：mode_action 因意图闸关闭未生效，未写会话意图 mode/普通意图状态；已按主会话凭据写入 risk_consent"
+                        .to_string()
+                } else {
+                    "intent_gate=off：未写会话普通意图状态，仅写入 risk_consent".to_string()
+                });
+            }
+            let mode_action_raw = args
+                .get("mode_action")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
             let scope_raw = args
                 .get("scope")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let matcher = CallerMatcher::IntentMode {
+            let top_sq_raw = args
+                .get("source_quote")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let matcher = CallerMatcher::RiskConsent {
                 session_id: session_id.clone(),
-                mode_action: target_str.to_string(),
+                mode_action: mode_action_raw,
                 scope_raw,
-                source_quote: quote.to_string(),
+                source_quote: top_sq_raw,
+                risk_consent: args.get("risk_consent").cloned().unwrap_or(Value::Null),
             };
-            if let Err(err) =
-                assert_main_caller(paths, &mut state, &session_id, "修改意图闸模式", &matcher)
-            {
-                return Some(err.message().to_string());
+            match assert_main_caller(
+                paths,
+                &mut state,
+                &session_id,
+                "登记/修改/撤销风险确认（risk_consent，仅主会话）",
+                &matcher,
+            ) {
+                Ok(hit) => *mode_caller_proof.borrow_mut() = Some((hit, matcher)),
+                Err(err) => return Some(err.message().to_string()),
             }
         }
         None
     })();
 
     if let Some(reason) = io_gate_reason {
+        if has_risk {
+            let summary = fresh_rc_summary(&state);
+            return Ok(risk_reject(
+                &reason,
+                summary,
+                if outcome.off_short_circuit {
+                    gate_str(outcome.gate)
+                } else {
+                    "ask"
+                },
+                None,
+                off_note.as_deref(),
+            ));
+        }
         let mut failed = outcome.clone();
         failed.ok = false;
         failed.gate = Gate::Ask;
@@ -614,89 +836,271 @@ pub fn tool_record_intent_review(paths: &Paths, args: &Value) -> Result<Value> {
     let captured_recheck: RefCell<Option<IntentReviewOutcome>> = RefCell::new(None);
     let captured_audit_err: RefCell<Option<String>> = RefCell::new(None);
     let captured_config_err: RefCell<Option<String>> = RefCell::new(None);
+    let captured_fail_reason: RefCell<Option<String>> = RefCell::new(None);
     let final_asks: RefCell<Option<BTreeMap<String, u64>>> = RefCell::new(None);
     let config_written: RefCell<bool> = RefCell::new(false);
-    let config_snapshot = if outcome.apply_scope == Some(ScopeKind::Global) {
-        Some(snapshot_config(paths))
-    } else {
-        None
-    };
+    let config_snapshot =
+        if !outcome.off_short_circuit && outcome.apply_scope == Some(ScopeKind::Global) {
+            Some(snapshot_config(paths))
+        } else {
+            None
+        };
     let opts = UpdateOptions {
         timeout_ms: None,
         required: true,
     };
-    let update_result = update_state_try(paths, &opts, |state: &mut State| -> Result<String> {
-        let Some(sess_new) = state.sessions.get(&session_id).cloned() else {
-            return Err(Error::new("intent-review-session-missing"));
-        };
-        let intent_new = read_intent_obj(&sess_new);
-        let ctx_new = intent_context(&cfg, intent_new.as_ref());
-        let recheck = check_intent_review(&input, &ctx_new);
-        if !recheck.ok || recheck.off_short_circuit {
-            *captured_recheck.borrow_mut() = Some(recheck);
-            return Err(Error::new("intent-recheck-rejected"));
-        }
-        let root = match &project_root {
-            Some(root) => root.clone(),
-            None => {
-                let msg = "审计写入失败：无法确定项目根（会话缺少 cwd）".to_string();
-                *captured_audit_err.borrow_mut() = Some(msg);
-                return Err(Error::new("intent-audit-failed"));
+    let proof_view = mode_caller_proof
+        .borrow()
+        .as_ref()
+        .map(|(_, m)| crate::caller::provenance_view_for(paths, &session_id, m, now));
+    let off_short = outcome.off_short_circuit;
+    let update_result = update_state_try(
+        paths,
+        &opts,
+        |state: &mut State| -> Result<IntentTxOutput> {
+            let fail = |msg: String, code: &'static str| -> Error {
+                *captured_fail_reason.borrow_mut() = Some(msg);
+                Error::new(code)
+            };
+            let Some(sess_new) = state.sessions.get(&session_id).cloned() else {
+                return Err(Error::new("intent-review-session-missing"));
+            };
+            let intent_new = read_intent_obj(&sess_new);
+            let ctx_new = intent_context(&cfg, intent_new.as_ref());
+            let recheck = check_intent_review(&input, &ctx_new);
+            let apply_intent = if off_short {
+                if !recheck.off_short_circuit && !recheck.ok {
+                    *captured_recheck.borrow_mut() = Some(recheck);
+                    return Err(Error::new("intent-recheck-rejected"));
+                }
+                false
+            } else {
+                if !recheck.ok || recheck.off_short_circuit {
+                    *captured_recheck.borrow_mut() = Some(recheck);
+                    return Err(Error::new("intent-recheck-rejected"));
+                }
+                true
+            };
+
+            let mut stored_rc: Option<Value> = None;
+            if has_risk {
+                let gid_in_lock = crate::risk_consent::bound_goal_id_of(state, &session_id);
+                if gid_in_lock != risk_goal_id {
+                    return Err(fail(
+                        format!(
+                            "提交锁内会话绑定 goal_id 已变化（{risk_goal_id} → {gid_in_lock}），拒绝写入"
+                        ),
+                        "risk-consent-goal-changed",
+                    ));
+                }
+                let now_in = crate::time_util::now_ms();
+                let prev_in = state
+                    .goals
+                    .get(&risk_goal_id)
+                    .and_then(|g| g.get("risk_consent"));
+                let rc_eff_in = crate::risk_consent::effective_risk_consent_input(args);
+                let spec_in = match crate::risk_consent::validate_risk_consent_input(
+                    &rc_eff_in, prev_in, now_in,
+                ) {
+                    Ok(sp) => sp,
+                    Err(reason) => {
+                        return Err(fail(
+                            format!("提交锁内 risk_consent 复核失败：{reason}"),
+                            "risk-consent-recheck",
+                        ));
+                    }
+                };
+                if let Some(q) = &spec_in.source_quote
+                    && let Err(why) = verify_verbatim_quote(paths, state, &session_id, q)
+                {
+                    return Err(fail(
+                        format!("提交锁内 risk_consent 原话复核失败：{why}"),
+                        "risk-consent-quote-recheck",
+                    ));
+                }
+                stored_rc = Some(crate::risk_consent::build_stored_risk_consent(
+                    &spec_in,
+                    prev_in,
+                    &risk_goal_id,
+                    &session_id,
+                    now_in,
+                ));
             }
-        };
-        let doc = audit_document(&session_id, now, args, &recheck);
-        let audit_path = match write_audit_file(&root, &session_id, now, &doc) {
-            Ok(p) => p,
-            Err(err) => {
-                *captured_audit_err.borrow_mut() = Some(err);
-                return Err(Error::new("intent-audit-failed"));
+
+            let root = match &project_root {
+                Some(root) => root.clone(),
+                None => {
+                    let msg = "审计写入失败：无法确定项目根（会话缺少 cwd）".to_string();
+                    *captured_audit_err.borrow_mut() = Some(msg);
+                    return Err(Error::new("intent-audit-failed"));
+                }
+            };
+            let doc = if has_risk {
+                json!({
+                    "kind": "risk_consent",
+                    "tool": "record_intent_review",
+                    "at": now,
+                    "session_id": session_id,
+                    "goal_id": risk_goal_id,
+                    "caller_agent": mode_caller_proof.borrow().as_ref().map(|(h, _)| h.agent_id.as_str()).unwrap_or(""),
+                    "input": args,
+                    "rejected": false,
+                    "result": {
+                        "ok": true,
+                        "status": "applied",
+                        "gate": gate_str(recheck.gate),
+                        "risk_consent": stored_rc,
+                        "intent_applied": apply_intent,
+                        "apply_mode": recheck.apply_mode.map(mode_str),
+                        "apply_scope": recheck.apply_scope.map(scope_kind_str),
+                        "note": off_note,
+                    },
+                })
+            } else {
+                audit_document(&session_id, now, args, &recheck)
+            };
+            let audit_path = match write_audit_file(&root, &session_id, now, &doc) {
+                Ok(p) => p,
+                Err(err) => {
+                    *captured_audit_err.borrow_mut() = Some(err);
+                    return Err(Error::new("intent-audit-failed"));
+                }
+            };
+            // Global config write happens after in-lock recheck and audit file, before state write.
+            if apply_intent
+                && recheck.apply_scope == Some(ScopeKind::Global)
+                && let Some(target_mode) = recheck.apply_mode
+            {
+                if let Err(config_err) = write_global_intent_gate(paths, mode_str(target_mode)) {
+                    *captured_config_err.borrow_mut() = Some(config_err);
+                    return Err(Error::new("intent-config-failed"));
+                }
+                *config_written.borrow_mut() = true;
             }
-        };
-        // Global config write happens after in-lock recheck and audit file, before state write.
-        if recheck.apply_scope == Some(ScopeKind::Global)
-            && let Some(target_mode) = recheck.apply_mode
-        {
-            if let Err(config_err) = write_global_intent_gate(paths, mode_str(target_mode)) {
-                *captured_config_err.borrow_mut() = Some(config_err);
-                return Err(Error::new("intent-config-failed"));
+
+            let merged_intent = if apply_intent {
+                let gate = gate_str(recheck.gate);
+                let mut updates = Map::new();
+                updates.insert("gate".into(), Value::String(gate.to_string()));
+                if let Some(target_mode) = recheck.apply_mode {
+                    updates.insert(
+                        "mode".into(),
+                        Value::String(mode_str(target_mode).to_string()),
+                    );
+                }
+                updates.insert("stop_blocked_once".into(), Value::Bool(false));
+                updates.insert(
+                    "asks_remaining".into(),
+                    asks_to_value(&recheck.asks_remaining),
+                );
+                updates.insert("audit_file".into(), Value::String(audit_path.clone()));
+                let merged = merge_intent_whitelist(intent_new.as_ref(), &updates, now);
+                let Some(sess_mut) = state.sessions.get_mut(&session_id) else {
+                    return Err(Error::new("intent-review-session-missing"));
+                };
+                write_intent_obj(sess_mut, &merged);
+                merged
+            } else {
+                intent_new.unwrap_or_default()
+            };
+
+            if let Some(stored) = &stored_rc {
+                let g = state.goals.entry(risk_goal_id.clone()).or_default();
+                if g.get("id").is_none() {
+                    g.fields
+                        .insert("id".into(), Value::String(risk_goal_id.clone()));
+                }
+                g.fields.insert("risk_consent".into(), stored.clone());
+                g.fields.insert("updated_at".into(), json!(now));
             }
-            *config_written.borrow_mut() = true;
-        }
-        let gate = gate_str(recheck.gate);
-        let mut updates = Map::new();
-        updates.insert("gate".into(), Value::String(gate.to_string()));
-        if let Some(target_mode) = recheck.apply_mode {
-            updates.insert(
-                "mode".into(),
-                Value::String(mode_str(target_mode).to_string()),
-            );
-        }
-        updates.insert("stop_blocked_once".into(), Value::Bool(false));
-        updates.insert(
-            "asks_remaining".into(),
-            asks_to_value(&recheck.asks_remaining),
-        );
-        updates.insert("audit_file".into(), Value::String(audit_path.clone()));
-        let merged = merge_intent_whitelist(intent_new.as_ref(), &updates, now);
-        let Some(sess_mut) = state.sessions.get_mut(&session_id) else {
-            return Err(Error::new("intent-review-session-missing"));
-        };
-        write_intent_obj(sess_mut, &merged);
-        *final_asks.borrow_mut() = Some(recheck.asks_remaining.clone());
-        Ok(audit_path)
-    });
+
+            if let Some((ch, m)) = mode_caller_proof.borrow().as_ref() {
+                let view = proof_view
+                    .as_ref()
+                    .expect("proof_view built whenever mode_caller_proof is present");
+                commit_caller_proof_in_lock(paths, state, &session_id, &ch.call_id, m, view, now)?;
+            }
+            *final_asks.borrow_mut() = Some(recheck.asks_remaining.clone());
+            let goal_completed = crate::risk_consent::goal_is_completed(state, &risk_goal_id);
+            Ok((audit_path, merged_intent, stored_rc, goal_completed))
+        },
+    );
 
     match update_result {
-        Ok(Some(audit_path)) => {
+        Ok(Some((audit_path, merged_intent, stored_rc, goal_completed))) => {
             let mut final_outcome = outcome.clone();
             if let Some(asks) = final_asks.borrow_mut().take() {
                 final_outcome.asks_remaining = asks;
             }
-            Ok(response_json(&final_outcome, Some(&audit_path)))
+            if !has_risk {
+                return Ok(response_json(&final_outcome, Some(&audit_path)));
+            }
+            let summary = crate::risk_consent::risk_consent_summary(
+                stored_rc.as_ref(),
+                &risk_goal_id,
+                crate::time_util::now_ms(),
+                goal_completed,
+            );
+            let mode_val = if outcome.off_short_circuit {
+                intent_mode_of_session(Some(&merged_intent))
+            } else {
+                merged_intent.get("mode").cloned().unwrap_or(Value::Null)
+            };
+            let mut v = json!({
+                "ok": true,
+                "status": "applied",
+                "action": stored_rc.as_ref().and_then(|s| s.get("action")).cloned().unwrap_or(Value::Null),
+                "goal_id": risk_goal_id,
+                "risk_consent": summary,
+                "rejected_reason": Value::Null,
+                "audit_file": audit_path,
+                "note": off_note.map(Value::String).unwrap_or(Value::Null),
+            });
+            v = attach_intent_response_fields(
+                v,
+                gate_str(outcome.gate),
+                mode_val,
+                Value::Object(merged_intent),
+                &final_outcome.asks_remaining,
+                json!(outcome.must_ask_before),
+            );
+            Ok(v)
         }
         Ok(None) => Err(Error::new("状态更新失败：未获得状态锁")),
         Err(err) => {
+            if *config_written.borrow()
+                && let Some(snapshot) = &config_snapshot
+            {
+                let ordinary_non_cfg_err = captured_recheck.borrow().is_none()
+                    && captured_audit_err.borrow().is_none()
+                    && captured_config_err.borrow().is_none();
+                if (has_risk || ordinary_non_cfg_err)
+                    && let Err(restore_err) = restore_config(paths, snapshot)
+                {
+                    crate::log::log(
+                        paths,
+                        &format!("{restore_err}；state 未保存，config 回滚未完成"),
+                    );
+                }
+            }
             if let Some(rejected) = captured_recheck.borrow_mut().take() {
+                if has_risk {
+                    let reason = rejected
+                        .rejected_reason
+                        .clone()
+                        .unwrap_or_else(|| "提交锁内意图复核未通过".to_string());
+                    let summary = load_state(paths)
+                        .ok()
+                        .map(|st| fresh_rc_summary(&st))
+                        .unwrap_or_else(|| fresh_rc_summary(&state));
+                    return Ok(risk_reject(
+                        &reason,
+                        summary,
+                        gate_str(rejected.gate),
+                        None,
+                        off_note.as_deref(),
+                    ));
+                }
                 let audit_result = write_rejection_audit(
                     project_root.as_deref(),
                     &session_id,
@@ -709,13 +1113,56 @@ pub fn tool_record_intent_review(paths: &Paths, args: &Value) -> Result<Value> {
                     Err(audit_err) => Ok(rejection_with_audit_failure(rejected, audit_err)),
                 };
             }
+            if let Some(reason) = captured_fail_reason.borrow_mut().take() {
+                let summary = load_state(paths)
+                    .ok()
+                    .map(|st| fresh_rc_summary(&st))
+                    .unwrap_or_else(|| fresh_rc_summary(&state));
+                return Ok(risk_reject(
+                    &reason,
+                    summary,
+                    if outcome.off_short_circuit {
+                        gate_str(outcome.gate)
+                    } else {
+                        "ask"
+                    },
+                    None,
+                    off_note.as_deref(),
+                ));
+            }
             if let Some(audit_err) = captured_audit_err.borrow_mut().take() {
+                if has_risk {
+                    let summary = load_state(paths)
+                        .ok()
+                        .map(|st| fresh_rc_summary(&st))
+                        .unwrap_or_else(|| fresh_rc_summary(&state));
+                    return Ok(risk_reject(
+                        &audit_err,
+                        summary,
+                        gate_str(outcome.gate),
+                        None,
+                        off_note.as_deref(),
+                    ));
+                }
                 let mut failed = outcome.clone();
                 failed.ok = false;
                 failed.rejected_reason = Some(audit_err);
                 return Ok(response_json(&failed, None));
             }
             if let Some(config_err) = captured_config_err.borrow_mut().take() {
+                if has_risk {
+                    let summary = load_state(paths)
+                        .ok()
+                        .map(|st| fresh_rc_summary(&st))
+                        .unwrap_or_else(|| fresh_rc_summary(&state));
+                    return Ok(risk_reject(
+                        &config_err,
+                        summary,
+                        gate_str(outcome.gate),
+                        None,
+                        off_note.as_deref(),
+                    ));
+                }
                 let mut failed = outcome.clone();
                 failed.ok = false;
                 failed.rejected_reason = Some(config_err);
@@ -726,14 +1173,21 @@ pub fn tool_record_intent_review(paths: &Paths, args: &Value) -> Result<Value> {
                     Err(audit_err) => Ok(rejection_with_audit_failure(failed, audit_err)),
                 };
             }
-            if *config_written.borrow()
-                && let Some(snapshot) = &config_snapshot
-                && let Err(restore_err) = restore_config(paths, snapshot)
-            {
-                crate::log::log(
-                    paths,
-                    &format!("{restore_err}；state 未保存，config 回滚未完成"),
-                );
+            if has_risk {
+                let summary = load_state(paths)
+                    .ok()
+                    .map(|st| fresh_rc_summary(&st))
+                    .unwrap_or_else(|| fresh_rc_summary(&state));
+                return Ok(risk_reject(
+                    &format!(
+                        "risk_consent 提交未成功（state 与凭据均未变更）：{}",
+                        err.message()
+                    ),
+                    summary,
+                    gate_str(outcome.gate),
+                    Some(json!({"caller_agent": "main"})),
+                    off_note.as_deref(),
+                ));
             }
             Err(err)
         }

@@ -506,6 +506,21 @@ fn existing_induction(sess: &Session) -> (Option<String>, Option<String>) {
 
 /// MCP entry: `record_task_induction`.
 pub fn tool_record_task_induction(paths: &Paths, args: &Value) -> Result<Value> {
+    if let Some(req_v) = args.get("requirement_updates")
+        && !req_v.is_null()
+    {
+        if req_v.as_array().is_some_and(|a| !a.is_empty()) {
+            return super::boss_reqs::tool_record_requirement_updates(paths, args);
+        }
+        if !req_v.is_array() {
+            return Ok(serde_json::json!({
+                "ok": false,
+                "status": "rejected",
+                "rejected_reason": "requirement_updates 必须是非空数组或省略",
+                "audit_file": Value::Null,
+            }));
+        }
+    }
     let state = load_state(paths)?;
     let (session_id, sess) = resolve_target_session(&state, args.get("session_id"))?;
     let input = parse_input(args);

@@ -4,6 +4,7 @@
 //! `<project_root>/.lighthouse/governance/<sid>-<ts>.json`; `state.sessions[<sid>].extra`
 //! carries only the small whitelisted `intent` / `induction` / `scope` sub-objects.
 
+pub mod boss_reqs;
 pub mod hook;
 pub mod induction;
 pub mod intent;

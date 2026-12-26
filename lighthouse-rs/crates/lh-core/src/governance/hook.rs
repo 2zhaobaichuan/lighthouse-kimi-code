@@ -56,7 +56,7 @@ impl PreToolOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StopGovResult {
-    /// `Some("hard_stop")` or `Some("scope_strict")` when governance newly blocks this stop.
+    /// `Some("hard_stop")`, `Some("scope_strict")` or `Some("boss_requirement_unreviewed")` when governance newly blocks this stop.
     pub block_new: Option<&'static str>,
 }
 
@@ -81,7 +81,7 @@ fn payload_field<'a>(payload: &'a Value, names: &[&str]) -> Option<&'a Value> {
     None
 }
 
-fn tool_input_of(payload: &Value) -> Option<&Value> {
+pub(crate) fn tool_input_of(payload: &Value) -> Option<&Value> {
     if let Some(v) = payload.get("tool_input")
         && v.is_object()
     {
@@ -98,7 +98,7 @@ fn tool_input_of(payload: &Value) -> Option<&Value> {
     None
 }
 
-fn tool_name_of(payload: &Value) -> Option<String> {
+pub(crate) fn tool_name_of(payload: &Value) -> Option<String> {
     payload_field(payload, &["tool_name"])
         .and_then(Value::as_str)
         .map(str::to_string)
@@ -177,13 +177,13 @@ pub fn message_text_of(payload: &Value) -> Option<String> {
     None
 }
 
-fn is_steer_payload(payload: &Value) -> bool {
+pub fn is_steer_payload(payload: &Value) -> bool {
     payload_field(payload, &["is_steer", "isSteer"])
         .and_then(Value::as_bool)
         .unwrap_or(false)
 }
 
-fn is_real_user_text(text: &str) -> bool {
+pub fn is_real_user_text(text: &str) -> bool {
     let t = text.trim();
     !t.is_empty()
         && !t.starts_with("【灯塔自动提醒")
@@ -237,25 +237,28 @@ pub fn hook_user_prompt_governance(
     now: i64,
 ) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
+    let is_steer = is_steer_payload(payload);
 
-    // 1. Reset per-turn stop flags (only when the objects already exist; updated_at untouched).
-    if let Some(mut intent) = read_intent_obj(sess)
-        && intent_bool(Some(&intent), "stop_blocked_once")
-    {
-        intent.insert("stop_blocked_once".to_string(), Value::Bool(false));
-        write_intent_obj(sess, &intent);
-    }
-    if let Some(mut scope) = read_scope(sess)
-        && scope.stop_violation_blocked_once
-    {
-        scope.stop_violation_blocked_once = false;
-        write_scope(sess, &scope);
+    // 1. Reset per-turn stop flags only on non-steer real user prompts (steer is same prompt turn).
+    if !is_steer {
+        sess.extra.remove("req_stop_blocked_once");
+        if let Some(mut intent) = read_intent_obj(sess)
+            && intent_bool(Some(&intent), "stop_blocked_once")
+        {
+            intent.insert("stop_blocked_once".to_string(), Value::Bool(false));
+            write_intent_obj(sess, &intent);
+        }
+        if let Some(mut scope) = read_scope(sess)
+            && scope.stop_violation_blocked_once
+        {
+            scope.stop_violation_blocked_once = false;
+            write_scope(sess, &scope);
+        }
     }
 
     // 2. Shared inputs.
     let intent = read_intent_obj(sess);
     let mode = effective_mode(cfg, intent.as_ref());
-    let is_steer = is_steer_payload(payload);
     let msg = message_text_of(payload);
 
     // 3. Intent gate reminder on every real user prompt (not steer/hook, not off; self_fill too).
@@ -346,13 +349,17 @@ pub fn hook_user_prompt_governance(
 }
 
 /// `stop` governance increment. Caller guarantees governance on + project on + can_prompt and
-/// passes whether the core context/stale rules already blocked this stop. Never emits non-block
-/// reminder lines and never touches `intent_missing_notified` / `induction_failed`.
+/// passes whether the core context/stale rules already blocked this stop, plus reconciled main-wire
+/// `unreviewed` boss-requirement count (`0` when `boss_requirement_guard` disabled or subagent).
+/// Priority unchanged: core context block, then `hard_stop`, then `scope_strict`, then
+/// `boss_requirement_unreviewed` (at most once per non-steer prompt via `req_stop_blocked_once`).
+/// Never emits non-block reminder lines and never touches `intent_missing_notified` / `induction_failed`.
 pub fn hook_stop_governance(
     sess: &mut Session,
     cfg: &Config,
     _now: i64,
     core_blocked: bool,
+    unreviewed_count: usize,
 ) -> StopGovResult {
     let intent = read_intent_obj(sess);
     let scope = read_scope(sess);
@@ -394,6 +401,18 @@ pub fn hook_stop_governance(
         write_scope(sess, &sc);
         return StopGovResult {
             block_new: Some("scope_strict"),
+        };
+    }
+
+    let req_already_blocked = sess
+        .extra
+        .get("req_stop_blocked_once")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if cfg.boss_requirement_guard_enabled() && unreviewed_count > 0 && !req_already_blocked {
+        sess.set_extra("req_stop_blocked_once", Value::Bool(true));
+        return StopGovResult {
+            block_new: Some("boss_requirement_unreviewed"),
         };
     }
 
@@ -565,7 +584,8 @@ fn delete_batch_exempt(
 ///    ledger) and return `exit 2` on every attempt (never self-downgrade, never leave ghost
 ///    unresolved debt in UPS/`l10-gov`; self-service via `declare_write_scope`/`begin_write_batch`);
 /// 5. non-strict (advisory or explicitly downgraded) mode records `resolved:false` `out_of_scope`
-///    and `unbatched_write` and returns silent `ok()`.
+///    and `unbatched_write` and returns silent `ok()`. `deny_actions` and strict hard blocks (with
+///    `resolved:true` audit) always execute unchanged.
 pub fn hook_pre_tool_use(
     paths: &Paths,
     snap: &State,
@@ -592,6 +612,11 @@ pub fn hook_pre_tool_use(
         .and_then(|sess| crate::tools::support::session_cwd_of(paths, session_id, sess));
     let base_cwd = payload_base_cwd(project_root, session_cwd_fallback.as_deref(), payload);
 
+    let bash_has_cd = tool_name == "bash"
+        && command
+            .as_deref()
+            .map(lh_intent::check_bash_changes_directory)
+            .unwrap_or(false);
     if let Some(action) = check_deny_action(
         &tool_name,
         command.as_deref(),
@@ -600,6 +625,7 @@ pub fn hook_pre_tool_use(
     ) {
         let scope_opt = snap.sessions.get(session_id).and_then(read_scope);
         let delete_exempt = action == "delete_non_temp"
+            && !bash_has_cd
             && delete_batch_exempt(
                 cfg,
                 scope_opt.as_ref(),
@@ -631,8 +657,13 @@ pub fn hook_pre_tool_use(
                 }));
             });
             let stderr = if action == "delete_non_temp" {
+                let cd_hint = if bash_has_cd {
+                    " 检测到命令含 cd/pushd/Set-Location/chdir 切换目录：删除确认豁免不支持 cd 串联删除，请改用显式完整相对路径并在 begin_write_batch 的 paths 列出该路径（不要用 cd 串联删除）。"
+                } else {
+                    ""
+                };
                 format!(
-                    "{detail}。删除非临时文件属 C 级：需用户明确确认目标后，在 begin_write_batch 的 paths 显式申报这些具体路径并在 delete_confirmation_quote 提供用户删除原话；当前未满足，已拦截。请停下并询问用户，不得自动执行。\n"
+                    "{detail}。删除非临时文件属 C 级：需用户明确确认目标后，在 begin_write_batch 的 paths 显式申报这些具体路径并在 delete_confirmation_quote 提供用户删除原话；当前未满足，已拦截。请停下并询问用户，不得自动执行。{cd_hint}\n"
                 )
             } else {
                 format!("{detail}。请停下并询问用户，不得自动执行。\n")
