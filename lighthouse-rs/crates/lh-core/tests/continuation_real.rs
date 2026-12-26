@@ -90,7 +90,9 @@ fn l14_real_1_real_archive_chain_and_zero_pollution() {
         });
         s["current"] = json!(sid);
     });
-    fx.home.write_config(&json!({"launch": "none"}));
+    // Orthogonal R13 module B isolation: this test verifies real archive/continuation chain and zero pollution.
+    fx.home
+        .write_config(&json!({"launch": "none", "boss_requirement_guard": false}));
     let paths: Paths = fx.paths();
 
     // Step 1: grant via main caller.

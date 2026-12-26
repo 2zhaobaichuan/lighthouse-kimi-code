@@ -1131,16 +1131,19 @@ fn caller_matchers_and_find_recent_tool_call() {
     let defer_ok = CallerMatcher::Defer {
         session_id: sid.into(),
         reason_raw: Some("用户叫停".into()),
+        minutes_raw: None,
     };
     assert!(find_recent_tool_call(&paths, sid, &defer_ok, 600_000.0, 2 * 1024 * 1024).is_some());
     let defer_bad = CallerMatcher::Defer {
         session_id: sid.into(),
         reason_raw: Some("别的".into()),
+        minutes_raw: None,
     };
     assert!(find_recent_tool_call(&paths, sid, &defer_bad, 600_000.0, 2 * 1024 * 1024).is_none());
     let defer_any = CallerMatcher::Defer {
         session_id: sid.into(),
         reason_raw: None,
+        minutes_raw: None,
     };
     assert!(find_recent_tool_call(&paths, sid, &defer_any, 600_000.0, 2 * 1024 * 1024).is_some());
 

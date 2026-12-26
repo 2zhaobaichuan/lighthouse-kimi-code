@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "caller_fixture/mod.rs"]
+mod caller_fixture;
 mod l07_support;
 
 use l07_support::{FakeRunner, runtime, tool_request_window_switch, with_stderr, with_stdout};
@@ -118,28 +120,20 @@ impl Fixture {
     }
 
     fn record_switch(&self, args: &Value) {
-        let record = json!({
-            "type": "context.append_loop_event",
-            "agentId": "main",
-            "event": {
-                "type": "tool.call",
-                "uuid": "u",
-                "turnId": "0",
-                "step": 1,
-                "toolCallId": "t",
-                "name": SWITCH_TOOL,
-                "args": args,
-            },
-            "time": now_ms(),
-        });
         let wire = join_node_path(
             &self.paths.sessions_dir(),
             &["wd_test", SESSION, "agents", "main", "wire.jsonl"],
         );
-        let mut text = std::fs::read_to_string(&wire).unwrap_or_default();
-        text.push_str(&record.to_string());
-        text.push('\n');
-        std::fs::write(&wire, text).unwrap();
+        caller_fixture::record_caller_call_with_wire(
+            &self.paths,
+            &wire,
+            SESSION,
+            "main",
+            &self.project,
+            SWITCH_TOOL,
+            args,
+            now_ms(),
+        );
     }
 
     fn consume_path(&self) -> PathBuf {

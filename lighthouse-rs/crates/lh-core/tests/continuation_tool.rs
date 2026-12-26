@@ -560,16 +560,20 @@ fn l14_call_01_main_caller_positive_negative_and_mcp_prefix() {
             goal_id: fx.gid.clone(),
             action: "grant".into(),
             source_quote: bare["source_quote"].as_str().unwrap().to_string(),
+            mode: bare.get("mode").cloned(),
+            scope: bare.get("scope").cloned(),
+            stop_conditions: bare.get("stop_conditions").cloned(),
+            allow_subagent_parallel: false,
         };
         assert!(!m.matches(&json!({
             "name": "mcp__plugin-lighthouse__record_continuation_",
             "args": bare
         })));
     }
-    // Prefixed MCP full name and real host truncated hash name in main wire both recognized.
+    // Prefixed MCP full name and real host truncated hash name both recognized.
     for tname in [
         PREFIXED_CONT_TOOL,
-        "mcp__plugin-lighthouse__record_co_-20324490",
+        "mcp__plugin-lighthouse_lighthouse-assistant__record_co_-20324490",
     ] {
         let args = {
             fx.seed_quote_as_user_prompt("带宿主前缀工具名的原话授权");
@@ -583,13 +587,37 @@ fn l14_call_01_main_caller_positive_negative_and_mcp_prefix() {
             goal_id: fx.gid.clone(),
             action: "grant".into(),
             source_quote: args["source_quote"].as_str().unwrap().to_string(),
+            mode: args.get("mode").cloned(),
+            scope: args.get("scope").cloned(),
+            stop_conditions: args.get("stop_conditions").cloned(),
+            allow_subagent_parallel: false,
         };
         assert!(m.matches(&json!({"name": tname, "args": args})));
+    }
+    // Foreign server truncated prefix must NOT be accepted as lighthouse provenance.
+    {
+        assert!(!lh_core::hook_tool_matches_base(
+            "mcp__plugin-lighthouse__record_co_-20324490",
+            "record_continuation_directive"
+        ));
+        let fx_foreign = L14Fixture::new("call01-foreign-srv");
+        let args = {
+            fx_foreign.seed_quote_as_user_prompt("外部 server 截断名不得冒充电塔原话授权");
+            fx_foreign.grant_args("外部 server 截断名不得冒充电塔原话授权")
+        };
+        let out = fx_foreign
+            .call_tool_raw(&args, "main", "mcp__plugin-lighthouse__record_co_-20324490")
+            .unwrap();
+        assert_eq!(
+            out["ok"],
+            json!(false),
+            "foreign server truncated name must be rejected by provenance: {out}"
+        );
     }
 }
 
 #[test]
-fn l14_call_02_subagent_three_rejections() {
+fn l14_call_02_subagent_impersonation_and_main_grant_rules() {
     // 1. tool.call only in agent-1 wire impersonating parent session_id.
     let fx1 = L14Fixture::new("call02-1");
     let args1 = fx1.grant_args("子代理 wire 伪造的持续指令");
@@ -599,9 +627,12 @@ fn l14_call_02_subagent_three_rejections() {
     assert_state_goals_equal(&fx1, &goals_before1);
     assert!(fx1.audit_files().is_empty());
 
-    // 2. Active running subagent marker in state even with matching main wire call.
+    // 2. Active running subagent does NOT block main caller with real quote + main wire proof
+    //    (老板新拍板 2026-12-25：老板批准并行走真实原话持续指令通道，主会话凭据核验不放松)。
     let fx2 = L14Fixture::new("call02-2");
-    let args2 = fx2.grant_args("有活跃子代理时主会话调用也被 2.4 阻断");
+    let quote2 = "老板批准子代理运行时登记持续指令";
+    fx2.seed_quote_as_user_prompt(quote2);
+    let args2 = fx2.grant_args(quote2);
     append_tool_call(&fx2.fx.home, &fx2.sid, GRANT_TOOL, &args2, "main");
     update_state(
         &fx2.paths(),
@@ -626,11 +657,30 @@ fn l14_call_02_subagent_three_rejections() {
             json!({"type": "agent.turn.started", "time": now_ms()})
         ),
     );
-    let goals_before2 = load_state(&fx2.paths()).unwrap().goals;
+    let running2 = lh_core::running_subagent_ids(
+        &fx2.paths(),
+        &mut load_state(&fx2.paths()).unwrap(),
+        &fx2.sid,
+    )
+    .unwrap();
+    assert!(
+        !running2.is_empty(),
+        "premise: subagent agent-9 still running when main grants"
+    );
     let out2 = tool_record_continuation_directive(&fx2.paths(), &args2).unwrap();
-    assert_rejected_6(&out2);
-    assert_state_goals_equal(&fx2, &goals_before2);
-    assert!(fx2.audit_files().is_empty());
+    assert_eq!(out2["ok"], json!(true), "{out2}");
+    assert_eq!(out2["status"], json!("active"), "{out2}");
+    assert_eq!(out2["effective"], json!(true), "{out2}");
+    let cont2 = fx2.cont_in_state().expect("continuation written to state");
+    assert_eq!(cont2["status"], json!("active"));
+    assert_eq!(cont2["source_quote"], json!(quote2));
+    assert_eq!(cont2["goal_id"], json!(fx2.gid));
+    assert!(out2["directive_id"].as_str().unwrap_or("").len() == 16);
+    assert!(!out2["audit_file"].as_str().unwrap_or("").is_empty());
+    assert!(
+        !fx2.audit_files().is_empty(),
+        "audit file persisted for main grant with running subagent"
+    );
 
     // 3. Neither main nor agent wire has matching tool.call.
     let fx3 = L14Fixture::new("call02-3");
@@ -1284,20 +1334,22 @@ fn l14_conc_01_concurrent_grants_and_reads_consistency() {
     let fx = L14Fixture::new("conc01");
     let sid = fx.sid.clone();
     let gid = fx.gid.clone();
-    // Two grant arg sets with different source_quote; pre-write plenty of matching main tool.call wire records.
-    let base_a = {
-        fx.seed_quote_as_user_prompt("并发持续指令 A 原话");
-        fx.grant_args("并发持续指令 A 原话")
-    };
-    let mut base_b = {
-        fx.seed_quote_as_user_prompt("并发持续指令 B 原话");
-        fx.grant_args("并发持续指令 B 原话")
-    };
-    base_b["scope"] = json!(["toolchain", "maintenance"]);
-    for _ in 0..20 {
-        append_tool_call(&fx.fx.home, &sid, GRANT_TOOL, &base_a, "main");
-        append_tool_call(&fx.fx.home, &sid, GRANT_TOOL, &base_b, "main");
+    // Each real grant invocation has its own user quote and fresh main tool.call record (unique call_id),
+    // so 64 concurrent grants consume 64 distinct caller proofs rather than reusing one call_id.
+    let mut unique_args: Vec<Value> = Vec::new();
+    for i in 0..64 {
+        let q = format!("并发持续指令唯一原话 {i}");
+        fx.seed_quote_as_user_prompt(&q);
+        let mut a = fx.grant_args(&q);
+        if i % 2 == 1 {
+            a["scope"] = json!(["toolchain", "maintenance"]);
+        }
+        unique_args.push(a);
     }
+    for a in &unique_args {
+        append_tool_call(&fx.fx.home, &sid, GRANT_TOOL, a, "main");
+    }
+    let unique_args = Arc::new(unique_args);
 
     let paths = Arc::new(fx.paths());
     let audit_ok: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1315,14 +1367,12 @@ fn l14_conc_01_concurrent_grants_and_reads_consistency() {
         let dids = Arc::clone(&did_ok);
         let biz_rej = Arc::clone(&grant_biz_reject);
         let io_fails = Arc::clone(&grant_io_transient);
-        let args = if t % 2 == 0 {
-            base_a.clone()
-        } else {
-            base_b.clone()
-        };
+        let ua = Arc::clone(&unique_args);
         handles.push(thread::spawn(move || {
-            for _ in 0..8 {
-                match tool_record_continuation_directive(&p, &args) {
+            for i in 0..8 {
+                let idx = t * 8 + i;
+                let args = &ua[idx];
+                match tool_record_continuation_directive(&p, args) {
                     Ok(v) if v["ok"] == json!(true) => {
                         audits
                             .lock()

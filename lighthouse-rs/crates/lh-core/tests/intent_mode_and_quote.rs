@@ -16,6 +16,9 @@ use lh_intent::{
 };
 use serde_json::{Value, json};
 
+#[path = "caller_fixture/mod.rs"]
+mod caller_fixture;
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn now_ms() -> i64 {
@@ -55,15 +58,6 @@ fn user_prompt_event(text: &str) -> Value {
         "origin": {"kind": "user", "clientMetadata": [{"display_text": text}]},
         "input": [{"type": "text", "text": text}],
         "trigger": "normal",
-    })
-}
-
-fn tool_call_event(name: &str, args: &Value) -> Value {
-    json!({
-        "type": "context.append_loop_event",
-        "agentId": "main",
-        "time": now_ms(),
-        "event": {"type": "tool.call", "name": name, "args": args},
     })
 }
 
@@ -193,7 +187,20 @@ impl Fx {
     }
 
     fn seed_tool_call(&self, sid: &str, agent: &str, name: &str, args: &Value) {
-        append_wire(&self.home, sid, agent, &tool_call_event(name, args));
+        let wire = session_dir_for(&self.home, sid)
+            .join("agents")
+            .join(agent)
+            .join("wire.jsonl");
+        caller_fixture::record_caller_call_with_wire(
+            &self.paths,
+            &wire,
+            sid,
+            agent,
+            &self.project.to_string_lossy(),
+            name,
+            args,
+            now_ms(),
+        );
     }
 
     fn review(&self, sid: &str, mut args: Value) -> Value {
