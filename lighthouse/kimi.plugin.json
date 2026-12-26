@@ -62,12 +62,12 @@
   ],
   "interface": {
     "developerName": "Lighthouse contributors",
-    "displayName": "灯塔协议 · 换窗助手",
-    "longDescription": "灯塔协议 3.0（Rust 原生版）：目标档案与接力、嵌套项目根安全迁移、目标身份与人工接力绑定、意图闸与写集治理、归纳结构校验、过程真相只读取证与持续指令自动续行。助手、生命周期钩子与自检全部内置为原生可执行文件（2 个可执行文件、默认 17 个 MCP 工具、11 个钩子通道含 PreToolUse 写集与硬禁止拦截），包自包含无需外部脚本运行时。三项能力开关 governance_enabled、trace_enabled、continuation_enabled 默认开启，关闭即分别回到对应前序行为。提供 deploy 整包升级（先备份、自检失败自动还原）与 rollback 整包还原（先导出 state v4 字段再逐文件核 sha 还原）。仅支持 Windows。",
+    "displayName": "灯塔协议 · 超长工程解决方案",
+    "longDescription": "灯塔协议 3.0（Rust 原生版）：超长工程解决方案（不只是自动换窗）：目标档案与接力、嵌套项目根安全迁移、目标身份与人工接力绑定、意图闸与写集治理、归纳结构校验、过程真相只读取证与持续指令自动续行。助手、生命周期钩子与自检全部内置为原生可执行文件（2 个可执行文件、默认 17 个 MCP 工具、11 个钩子通道含 PreToolUse 写集与硬禁止拦截），包自包含无需外部脚本运行时。三项能力开关 governance_enabled、trace_enabled、continuation_enabled 默认开启，关闭即分别回到对应前序行为。提供 deploy 整包升级（先备份、自检失败自动还原）与 rollback 整包还原（先导出 state v4 字段再逐文件核 sha 还原）。仅支持 Windows。",
     "platforms": [
       "windows"
     ],
-    "shortDescription": "灯塔协议 3.0（Rust 原生版）：目标接力、意图与写集治理、过程真相与持续指令"
+    "shortDescription": "灯塔协议 3.0（Rust 原生版）：超长工程解决方案——意图原话核验、需求账本、写集与风险治理"
   },
   "keywords": [
     "lighthouse",
