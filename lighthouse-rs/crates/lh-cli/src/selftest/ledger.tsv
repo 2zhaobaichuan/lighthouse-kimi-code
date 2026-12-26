@@ -29,7 +29,7 @@ HOST-EXISTING-028	MCP 清单含 test-mcp 且排除灯塔	3. 接力包与能力�
 HOST-EXISTING-029	Skill 清单含用户技能与插件技能	3. 接力包与能力清单	455
 HOST-EXISTING-030	插件清单含 test-plugin	3. 接力包与能力清单	457
 HOST-EXISTING-031	MCP 进程正常退出	4. MCP 工具（含错误路径）	489
-HOST-EXISTING-032	initialize 返回插件版本 2.8.0	4. MCP 工具（含错误路径）	494
+HOST-EXISTING-032	initialize 返回插件版本 3.0	4. MCP 工具（含错误路径）	494
 HOST-EXISTING-033	tools/list 含 6 个工具	4. MCP 工具（含错误路径）	496
 HOST-EXISTING-034	get_context_status 测得 60%	4. MCP 工具（含错误路径）	499
 HOST-EXISTING-035	get_context_status 状态 unhealthy	4. MCP 工具（含错误路径）	501
@@ -49,7 +49,7 @@ HOST-EXISTING-048	查不到主会话来源时拒绝交班（fail-closed）	4. MC
 HOST-EXISTING-049	过期的来源凭据不算数	4. MCP 工具（含错误路径）	558
 HOST-EXISTING-050	子代理发起的交班被拒绝（来源反查）	4. MCP 工具（含错误路径）	569
 HOST-EXISTING-051	有子代理运行中时拒绝交班	4. MCP 工具（含错误路径）	579
-HOST-EXISTING-052	有子代理运行中时拒绝暂停提醒	4. MCP 工具（含错误路径）	588
+HOST-EXISTING-052	有子代理运行中时主会话仍可暂停提醒	4. MCP 工具（含错误路径）	588
 HOST-EXISTING-053	主会话凭据齐全时放行（dry-run）	4. MCP 工具（含错误路径）	598
 HOST-EXISTING-054	多活动窗口时标记 ambiguous	5. 多窗口歧义与显式 id	613
 HOST-EXISTING-055	ambiguous 时候选列表非空	5. 多窗口歧义与显式 id	615

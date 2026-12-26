@@ -74,7 +74,7 @@ mod tests {
             assert!(!row.section.trim().is_empty());
             assert!(row.js_line > 0);
         }
-        assert_eq!(rows[31].name, "initialize 返回插件版本 2.8.0");
+        assert_eq!(rows[31].name, "initialize 返回插件版本 3.0");
         assert_eq!(
             rows[263].name,
             "HTTP500业务错误/HTTP200业务错误 不得误标 not_created"
