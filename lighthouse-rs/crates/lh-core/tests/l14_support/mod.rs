@@ -47,7 +47,9 @@ impl L14Fixture {
 
     pub fn new_with_wl(tag: &str, archive_wl: &str) -> Self {
         let fx = L06Fixture::new(&format!("l14-{tag}"));
-        fx.home.write_config(&json!({"launch": "none"}));
+        // Isolate orthogonal R13 module B boss-requirement gate: these tests verify continuation/switch mechanics.
+        fx.home
+            .write_config(&json!({"launch": "none", "boss_requirement_guard": false}));
         let sid = format!("session_l14_{tag}");
         mk_session(&fx.home, &sid, &fx.project, Some(1000));
         add_registered_session(&fx.home, &sid, &fx.project);
@@ -81,7 +83,13 @@ impl L14Fixture {
     }
 
     pub fn set_config(&self, v: &Value) {
-        self.fx.home.write_config(v);
+        // Keep orthogonal R13 module B boss-requirement gate isolated across config overrides too.
+        let mut merged = v.clone();
+        if let Some(obj) = merged.as_object_mut() {
+            obj.entry("boss_requirement_guard")
+                .or_insert(Value::Bool(false));
+        }
+        self.fx.home.write_config(&merged);
     }
 
     /// Pure JSON grant-args constructor: builds parameters only and NEVER writes `main/wire.jsonl`.
