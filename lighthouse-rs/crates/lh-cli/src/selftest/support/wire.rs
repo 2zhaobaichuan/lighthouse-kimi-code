@@ -47,12 +47,38 @@ pub fn append_wire_record(home: &Path, session_id: &str, agent: &str, record: &V
     }
 }
 
-pub fn append_tool_call(
+fn record_pre_only_for_tool(
+    home: &Path,
+    session_id: &str,
+    name: &str,
+    args: &Value,
+    time: i64,
+) -> String {
+    let tcid = unique_token("tool");
+    let paths = lh_core::Paths::new(home);
+    let cwd = lh_core::sessions::resolve_session_cwd(&paths, session_id)
+        .unwrap_or_else(|| home.to_string_lossy().to_string());
+    let pre = json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": session_id,
+        "cwd": cwd,
+        "client_type": "kimi_code_cli",
+        "session_title": "test session",
+        "tool_name": name,
+        "tool_input": args,
+        "tool_call_id": tcid,
+    });
+    let _ = lh_core::caller::record_pending_caller_tool_call(&paths, session_id, &pre, time);
+    tcid
+}
+
+pub fn append_wire_tool_call_for_tcid(
     home: &Path,
     session_id: &str,
     agent: &str,
     name: &str,
     args: &Value,
+    tcid: &str,
     time: i64,
 ) {
     let record = json!({
@@ -63,13 +89,41 @@ pub fn append_tool_call(
             "uuid": unique_token("uuid"),
             "turnId": "0",
             "step": 1,
-            "toolCallId": unique_token("tool"),
+            "callIndex": 0,
+            "toolCallId": tcid,
             "name": name,
             "args": args,
+            "argsRaw": args.to_string(),
         },
         "time": time,
     });
     append_wire_record(home, session_id, agent, &record);
+}
+
+pub fn append_tool_call(
+    home: &Path,
+    session_id: &str,
+    agent: &str,
+    name: &str,
+    args: &Value,
+    time: i64,
+) {
+    let tcid = record_pre_only_for_tool(home, session_id, name, args, time);
+    append_wire_tool_call_for_tcid(home, session_id, agent, name, args, &tcid, time);
+}
+
+pub fn record_switch_pre_only(home: &Path, session_id: &str, args: &Value, time: i64) -> String {
+    record_pre_only_for_tool(home, session_id, SWITCH_TOOL, args, time)
+}
+
+pub fn append_switch_wire_for_tcid(
+    home: &Path,
+    session_id: &str,
+    args: &Value,
+    tcid: &str,
+    time: i64,
+) {
+    append_wire_tool_call_for_tcid(home, session_id, "main", SWITCH_TOOL, args, tcid, time);
 }
 
 pub fn record_switch_call(home: &Path, session_id: &str, args: &Value) {
