@@ -8,7 +8,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
 
 use lh_core::js::{js_string, js_trim, js_truthy};
 use lh_core::log::log;
@@ -22,7 +21,6 @@ pub const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 
 const WORKER_COUNT: usize = 4;
 const QUEUE_CAPACITY: usize = 16;
-const SHUTDOWN_GRACE_MS: u64 = 2000;
 
 /// The six tools (mcp-server.mjs:1353-1512), verbatim. Order: get_context_status,
 /// get_monitor_state, get_relay_context, adopt_handoff, defer_handoff, request_window_switch.
@@ -837,7 +835,8 @@ fn finish_one(in_flight: &InFlight) {
     }
 }
 
-/// Runs the stdio JSON-RPC server until stdin EOF and the 2 s drain cap; never returns.
+/// Runs the stdio JSON-RPC server until stdin EOF, then drains all in-flight requests to completion
+/// (matching the Node server `maybeExit` contract) so no worker is ever killed mid-transaction.
 pub fn run() -> ! {
     let paths = Paths::from_env();
     install_panic_hook(&paths);
@@ -925,17 +924,11 @@ pub fn run() -> ! {
     drop(sender);
 
     let (lock, cv) = &*in_flight;
-    let deadline = Instant::now() + Duration::from_millis(SHUTDOWN_GRACE_MS);
     let mut count = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     while *count > 0 {
-        let now = Instant::now();
-        if now >= deadline {
-            break;
-        }
-        let (guard, _) = cv
-            .wait_timeout(count, deadline - now)
+        count = cv
+            .wait(count)
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        count = guard;
     }
     drop(count);
     std::process::exit(0);
