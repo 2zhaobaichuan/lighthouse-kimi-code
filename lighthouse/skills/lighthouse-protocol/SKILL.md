@@ -1,11 +1,12 @@
 ---
 name: lighthouse-protocol
-description: 灯塔协议 2.8 全量规程与多目标档案手册。当需要补建项目灯塔档案、维护【灯塔协议】接手必读.md、执行复工判定/验签/交班/收工自检、识别同项目多会话目标、配置目标ID与独立档案、控制体量、处理子代理越权或排查换窗助手时使用。
+description: 灯塔协议 3.0 全量规程与多目标档案手册。当需要补建项目灯塔档案、维护【灯塔协议】接手必读.md、执行复工判定/验签/交班/收工自检、识别同项目多会话目标、配置目标ID与独立档案、控制体量、处理子代理越权或排查换窗助手时使用。
 ---
 
-# 灯塔协议 2.8.0 · 全局规程与多目标接力
+# 灯塔协议 3.0 · 全局规程与多目标接力
 
-> 一句话：插件开启即全局生效，把项目状态和目标身份搬进文件，用"灯塔已亮 + 验签"确认交接；交班必须带「目标身份 + 工作线与接管意图 + 所需能力 + 用户长期指令」。改技能/插件时 `work_line` 填 `toolchain`（只定允许域、不写小说正文；续行优先级：本轮用户消息授权 > 生效持续指令 > handoff_intent > 保守默认，看插件 `resume_decision` 的 `proceed` 决定直接开工还是先验签汇报确认）；同一目标跨窗沿用 `goal_id`，无关目标不得混用档案。
+> 一句话：插件开启即全局生效，把项目状态和目标身份搬进文件，用"灯塔已亮 + 验签"确认交接；交班必须带「目标身份 + 工作线与接管意图 + 所需能力 + 用户长期指令」。改技能/插件时 `work_line` 填 `toolchain`（只定允许域、不写小说正文；续行优先级：本轮用户消息授权 > 生效持续指令 > handoff_intent > 保守默认，看插件 `resume_decision` 的 `proceed` 决定直接开工还是先验签汇报确认）；
+- **风险确认与老板需求账本**：连续执行工作流与 `requirement_updates` 处置规则见 `SYSTEM.md` 第六节（「一口气做完」照抄示例见 README 风险确认专节）。同一目标跨窗沿用 `goal_id`，无关目标不得混用档案。
 
 ## 何时用本技能
 
@@ -59,7 +60,8 @@ description: 灯塔协议 2.8 全量规程与多目标档案手册。当需要�
 子代理（`Agent` / `AgentSwarm` 派出的 `agent-N`）与主会话**共用同一个 session_id**；`request_window_switch` 只带 session_id 无法证明调用者。2.4 起插件强制：
 
 - **钩子层（2.4 与工具治理边界）**：`SubagentStart` / `SubagentStop` 维护运行标记，同时提供时优先记录真实 `agentId`；子代理运行期间不发换窗提醒、`Stop` 不做换窗拦截，`PreCompact`/`PostCompact` 保持隔离；**安全黑名单与写集治理对所有工具调用（含子代理）一律生效**，`pre-tool-use`/`post-tool-use` 不因运行中或残留子代理标记跳过 `deny_actions` 与写集审计（仅 L15 换窗 `/steer` 对真实活跃子代理按精确判据跳过）。
-- **工具层**：`request_window_switch` / `adopt_handoff` / `defer_handoff` 只接受主会话调用。有子代理运行 → 拒绝；从会话 `agents/*/wire.jsonl` 尾部反查最近的同名 `tool.call`，调用者不是 `main` 或查不到 → 拒绝（fail-closed）。
+- **子代理等待保护（3.0 R9 行为规则）**：真机 `pre-tool-use` 载荷主子同形状且本条 `tool.call` 未落盘 wire，Pre 不做等待守卫拦截（`deny_actions`/strict 治理拦截仍对主子一致生效），子代理自身工具调用完全不受影响、结果不被改写；改在 `post-tool-use` 按 `tool_call_id` 反查 wire `event.toolCallId`（与 provenance 共用 `caller.rs` 归属解析并做 `tool_call_id` 行级子串预过滤）精确判定 `owner`，仅对 `owner` 为 `main` 的非白名单调用定向向主 loop 发节流 `/steer`（`agent_id` 为 `main`，sidecar 12s 节流且 `.lock` 超 30s 陈旧自清、新鲜锁不动）并在能无损还原完整原文时返回 `updatedToolOutput` 尾部指引（wire `tool.result` 纯文本或 main Bash `output.log` **仅最新非空 mtime 候选组**绑定还原：组内同字节、窗口 `[now-120s,now+10s]`、≤256,000 字节、合法 UTF-8 且 UTF-16 前缀一致、总长 ≤45,000；任一不过直接放弃且绝不回退旧日志，取不到完整原文绝不返回、绝不截断替换原输出）。`/steer` 仅 Desktop/`kimi web` 本地服务可达；纯 CLI 无本地服务且非 Bash 未取到 wire 原文时不改写也不投 `/steer`、原样返回且 Stop 放行（本次可完全无提醒）。载荷解析对孤立代理转义自动替换 U+FFFD 重试，避免宿主 2000 码元切口切断代理对导致整份 Post 丢 `session_id`。子代理或 `unknown` 归属完全不干预、不发 `/steer`、不改 `state.json` 业务字段。主会话 Stop 放行结束回合等子代理完成自动唤醒（或 `TaskOutput` 等待），真正交班仍拒，`defer_handoff` 主会话可调（子代理冒充拒）。白名单含内置 `TaskList`/`TaskOutput`/`TodoList` 与灯塔自身 `get_context_status`/`get_monitor_state`/`defer_handoff`/`record_continuation_directive`/`record_scope_evidence`（`record_co_`/`record_sco_` 截断名限可选 `-` 加 8 位十六进制哈希形态），不含 `TaskStop`/`Agent`；独立于 `governance_enabled`。普通持续指令不豁免；老板批准并行一次调通传 `session_id`、`goal_id`、`action="grant"`、`allow_subagent_parallel=true`、`source_quote`（同消息连续子串含「子代理」/`subagent`）与可选 `minutes`（默认60），或设 `subagent_parallel_approved:true`；关守卫设 `subagent_wait_guard:false`。
+- **工具层**：`request_window_switch`/`adopt_handoff`/`defer_handoff`/`record_continuation_directive` 与 `mode_action` 仅主会话可调：PreToolUse 按真实 7–8 键载荷（必含 `tool_call_id`，宿主不传 `transcript_path`/`agent_id`）在 `run_hook_inner` 统一放行出口为 5 受保护工具且 `tool_call_id` 非空写独立无锁小文件 `caller_proofs/<safe_sid>/<file>.json`（`<file>` 为合法字符集 `^[A-Za-z0-9_-]{1,128}$` 内原样 `tool_call_id` 或 `~`＋FNV-1a-64 哈希；单对象 `{id,tool_call_id,tool,input,at}`，唯一 tmp＋原子 rename，无 `.lock`、不碰 `state.json`/`state.lock`；Pre exit 2 拒绝零写、非 5 工具或缺 `tool_call_id` 零写；写失败 Pre 改 exit 2 阻止工具执行且 `state.json` 字节/mtime 不变，闭合 Pre 静默漏记偷主凭据窗口；含 `__` 的工具名 server 须精确匹配灯塔 server）。读取侧跳过损坏/文件名不符单文件不丢合法兄弟，按 `(at,id)` 取最新 64 并由候选层过滤 60s TTL（写入后 best-effort GC 删过期与超 64 文件，GC 失败不影响正确性）。核验按 `tool_call_id` 反查各 agent `wire.jsonl` 的 `event.toolCallId`（非 `uuid`，短重试等异步落盘）定归属；业务提交前预解析 `ProvenanceView`，业务 `state.json` 锁内重读 pending＋`view` 复核同一纯函数 `select_main_provenance`（`id==call_id`）并一次核销入 `consumed_caller_proofs`（10min/512 条为唯一核销账本，核销不删 pending 文件，业务失败 `state.json` 字节不变不耗、dry_run 不耗、switch 回滚对称释放可重试）；仅 `main` 可选中，无凭据/缺 `tool_call_id`/未落盘/非 `main`/混杂含 `unknown` 或子代理未记账在途同参（`unproven_non_main_calls`）/重放一律 fail-closed（本地文件系统信任边界同 `state.json`）。主会话在子代理运行时仍可 `defer_handoff`（子代理冒充仍拒）与授权持续指令。子代理等待白名单 server 精确匹配 `lighthouse-assistant` 或 `plugin-lighthouse_lighthouse-assistant`，`record_co_`/`record_sco_` 仅认可选 `-` 加 8 位十六进制后缀。原话核验：一般授权 `source_quote`/`user_quote` 先 `normalize_ws` ≥4 字整串匹配，未命中按 `;`/`；`/`。`/换行分段且各非空段 ≥6 字分见于真实消息（允许跨消息、不滤短段）；`preserved_verbatim` 与 `allow_subagent_parallel` 专项 `source_quote` 严格整串不分段。
 - **规矩层**：派子代理的任务书必须写死「除指定产物外不得创建/修改/删除任何文件；不得调用灯塔/交班/换窗类工具」。子代理只返回结论，交班由主会话决定。
 - **交班时机**：有子代理运行中时交班会被拒绝；先等子代理结束（或让它退出），再由主会话交班。
 - **终止证据回收（2.7.1）**：completed/cancelled/异常退出及 SubagentStop 丢失的同名残留，由 Start/Stop、心跳、状态查询和交班前校验共同对账；只有 wire/Agent 回执证明终止才清除。真实运行、后台未完成、部分并发仍在跑、wire 损坏或无终止证据均保持阻断。
