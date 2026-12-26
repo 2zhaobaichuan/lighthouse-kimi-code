@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+#[path = "../../../lh-core/tests/caller_fixture/mod.rs"]
+pub mod caller_fixture;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -336,21 +339,17 @@ pub fn append_tool_call(
     args: &Value,
     time: i64,
 ) {
-    let record = json!({
-        "type": "context.append_loop_event",
-        "agentId": agent,
-        "event": {
-            "type": "tool.call",
-            "uuid": next_id("uuid"),
-            "turnId": "0",
-            "step": 1,
-            "toolCallId": next_id("tool"),
-            "name": name,
-            "args": args,
-        },
-        "time": time,
-    });
-    append_wire_record(home, session_id, agent, &record);
+    let wire = agent_wire_path(home, session_id, agent);
+    caller_fixture::record_caller_call_with_wire(
+        &home.paths(),
+        &wire,
+        session_id,
+        agent,
+        &caller_fixture::default_cwd_for_home(home.path()),
+        name,
+        args,
+        time,
+    );
 }
 
 pub fn record_switch_call(home: &TempHome, session_id: &str, args: &Value) {
