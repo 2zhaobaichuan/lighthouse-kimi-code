@@ -28,6 +28,7 @@ pub mod quote_verify;
 pub mod register;
 pub mod relay;
 pub mod relay_record;
+pub mod risk_consent;
 pub mod sessions;
 pub mod state;
 pub mod state_v4;
@@ -68,6 +69,7 @@ pub use goal::{
     UpsertGoalOptions, can_migrate_goal_to_nested_root, goal_for_session, resolve_goal_archive,
     upsert_goal,
 };
+pub use governance::boss_reqs::extract_requirement_user_text;
 pub use governance::{
     tool_begin_write_batch, tool_declare_write_scope, tool_get_governance_state,
     tool_record_intent_review, tool_record_scope_evidence, tool_record_task_induction,
@@ -121,9 +123,12 @@ pub use wire::{
 pub use workline::{WorkLine, extract_work_line, is_placeholder};
 
 pub use caller::{
-    CallerHit, CallerMatcher, assert_main_caller, find_recent_tool_call, is_adopt_tool_name,
-    is_continuation_tool_caller_name, is_defer_tool_name, is_switch_tool_name, is_tool_caller_name,
-    reconcile_session_subagents, running_subagent_ids,
+    CallerHit, CallerMatcher, ProvenanceView, assert_main_caller,
+    assert_main_caller_allow_subagents, build_provenance_view, find_recent_tool_call,
+    hook_tool_matches_base, is_adopt_tool_name, is_continuation_tool_caller_name,
+    is_defer_tool_name, is_switch_tool_name, is_tool_caller_name, provenance_view_for,
+    reconcile_session_subagents, record_pending_caller_tool_call, running_subagent_ids,
+    select_main_provenance,
 };
 pub use capabilities::list_available_capabilities;
 pub use cli_launch::{

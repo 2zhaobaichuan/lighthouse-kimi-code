@@ -309,6 +309,30 @@ impl Config {
         )
     }
 
+    /// Optional unknown key `subagent_wait_guard`: enabled by default, only literal `false` disables it.
+    pub fn subagent_wait_guard_enabled(&self) -> bool {
+        !matches!(
+            self.extra.get("subagent_wait_guard"),
+            Some(Value::Bool(false))
+        )
+    }
+
+    /// Optional unknown key `boss_requirement_guard`: enabled by default, only literal `false` disables it.
+    pub fn boss_requirement_guard_enabled(&self) -> bool {
+        !matches!(
+            self.extra.get("boss_requirement_guard"),
+            Some(Value::Bool(false))
+        )
+    }
+
+    /// Optional unknown key `subagent_parallel_approved`: only literal `true` approves parallel work.
+    pub fn subagent_parallel_approved(&self) -> bool {
+        matches!(
+            self.extra.get("subagent_parallel_approved"),
+            Some(Value::Bool(true))
+        )
+    }
+
     pub fn extra_value(&self, key: &str) -> Option<&Value> {
         self.extra.get(key)
     }
@@ -688,4 +712,50 @@ pub fn build_config(user: Option<Map<String, Value>>) -> Result<Config> {
         continuation_enabled,
         extra,
     })
+}
+
+#[cfg(test)]
+mod subagent_wait_guard_cfg_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn cfg_with(pairs: &[(&str, Value)]) -> Config {
+        let mut map = Map::new();
+        for (k, v) in pairs {
+            map.insert((*k).to_string(), v.clone());
+        }
+        build_config(Some(map)).unwrap()
+    }
+
+    #[test]
+    fn subagent_wait_guard_config_methods_three_states() {
+        let def = cfg_with(&[]);
+        assert!(def.subagent_wait_guard_enabled());
+        assert!(!def.subagent_parallel_approved());
+
+        assert!(
+            !cfg_with(&[("subagent_wait_guard", Value::Bool(false))]).subagent_wait_guard_enabled()
+        );
+        assert!(
+            cfg_with(&[("subagent_wait_guard", Value::Bool(true))]).subagent_wait_guard_enabled()
+        );
+        for v in [json!("false"), json!(0), Value::Null] {
+            assert!(
+                cfg_with(&[("subagent_wait_guard", v.clone())]).subagent_wait_guard_enabled(),
+                "subagent_wait_guard {v} must not disable guard"
+            );
+        }
+
+        assert!(
+            cfg_with(&[("subagent_parallel_approved", Value::Bool(true))])
+                .subagent_parallel_approved()
+        );
+        for v in [Value::Bool(false), json!("true"), json!(1), Value::Null] {
+            assert!(
+                !cfg_with(&[("subagent_parallel_approved", v.clone())])
+                    .subagent_parallel_approved(),
+                "subagent_parallel_approved {v} must not approve parallel"
+            );
+        }
+    }
 }
