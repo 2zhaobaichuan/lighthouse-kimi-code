@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+#[path = "../caller_fixture/mod.rs"]
+pub mod caller_fixture;
+
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -382,32 +385,16 @@ pub fn append_tool_call(home: &TempHome, session_id: &str, name: &str, args: &Va
         .join("agents")
         .join(agent)
         .join("wire.jsonl");
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).expect("create agent dir");
-    }
-    let record = json!({
-        "type": "context.append_loop_event",
-        "agentId": agent,
-        "event": {
-            "type": "tool.call",
-            "uuid": format!("u-{}", next_tag()),
-            "turnId": "0",
-            "step": 1,
-            "toolCallId": format!("t-{}", next_tag()),
-            "name": name,
-            "args": args,
-        },
-        "time": now_ms(),
-    });
-    let mut handle = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .expect("open wire");
-    handle
-        .write_all(record.to_string().as_bytes())
-        .expect("append record");
-    handle.write_all(b"\n").expect("append newline");
+    caller_fixture::record_caller_call_with_wire(
+        &home.paths(),
+        &path,
+        session_id,
+        agent,
+        &caller_fixture::default_cwd_for_home(home.path()),
+        name,
+        args,
+        now_ms(),
+    );
 }
 
 pub fn record_switch_call(home: &TempHome, session_id: &str, args: &Value) {
