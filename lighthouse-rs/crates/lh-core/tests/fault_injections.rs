@@ -439,3 +439,99 @@ fn f6_concurrent_two_processes_50_increments() {
     );
     assert!(!paths.lock_file.exists(), "lock released at the end");
 }
+
+#[test]
+fn update_state_mutator_panic_releases_lock_and_preserves_disk_state() {
+    let tmp = TempDir::new("f-lock-panic-update");
+    let paths = Paths::new(tmp.path());
+    paths.ensure_dirs().unwrap();
+    update_state(
+        &paths,
+        &UpdateOptions {
+            timeout_ms: Some(500),
+            required: true,
+        },
+        |state| {
+            state.extra.insert("committed".into(), json!(1));
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let before = std::fs::read(&paths.state_file).unwrap();
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = update_state(
+            &paths,
+            &UpdateOptions {
+                timeout_ms: Some(500),
+                required: true,
+            },
+            |state| -> () {
+                state.extra.insert("committed".into(), json!(2));
+                panic!("inject mutator panic");
+            },
+        );
+    }));
+    assert!(panicked.is_err(), "mutator panic must propagate");
+    assert!(
+        !paths.lock_file.exists(),
+        "state.lock must be released on mutator panic"
+    );
+    assert_eq!(
+        std::fs::read(&paths.state_file).unwrap(),
+        before,
+        "panicking update must not write state.json"
+    );
+
+    let next = update_state(
+        &paths,
+        &UpdateOptions {
+            timeout_ms: Some(80),
+            required: true,
+        },
+        |state| {
+            state.extra.insert("after_panic".into(), json!(true));
+            7
+        },
+    )
+    .unwrap();
+    assert_eq!(next, Some(7), "next caller acquires lock without 15s stall");
+    assert!(!paths.lock_file.exists());
+}
+
+#[test]
+fn update_state_try_mutator_panic_releases_lock_for_immediate_reuse() {
+    let tmp = TempDir::new("f-lock-panic-try");
+    let paths = Paths::new(tmp.path());
+    paths.ensure_dirs().unwrap();
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = lh_core::update_state_try(
+            &paths,
+            &UpdateOptions {
+                timeout_ms: Some(500),
+                required: true,
+            },
+            |_state| -> lh_core::Result<()> {
+                panic!("inject try mutator panic");
+            },
+        );
+    }));
+    assert!(panicked.is_err(), "mutator panic must propagate");
+    assert!(
+        !paths.lock_file.exists(),
+        "state.lock must be released on update_state_try panic"
+    );
+
+    let next = lh_core::update_state_try(
+        &paths,
+        &UpdateOptions {
+            timeout_ms: Some(80),
+            required: true,
+        },
+        |_state| -> lh_core::Result<u32> { Ok(42) },
+    )
+    .unwrap();
+    assert_eq!(next, Some(42));
+    assert!(!paths.lock_file.exists());
+}
