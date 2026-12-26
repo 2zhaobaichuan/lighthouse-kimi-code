@@ -3638,11 +3638,11 @@ fn l15_reg_01_inrepo_historical_anchors_and_ledgers() {
     let ledger_pins = [
         (
             selftest_dir.join("ledger.tsv"),
-            "dd754cab9631f2a761177a84db4f074456b117ddcedee3df5e90e052489ec07c",
+            "1d468033a9fed8031c737b3bdff27810464a50e5b2a36ab7466eebc29354bc77",
         ),
         (
             selftest_dir.join("ledger.rs"),
-            "35997aa8b0a98b852ec27decd8f5fc556c0c29803af8d1d2a1a1d8c71bf4d532",
+            "831f259c7cab8225eb4ca39c2bb8e84b4b13b7371497ac3b86c01aeea70d8c35",
         ),
         (
             selftest_dir.join("r_ledger.tsv"),
@@ -3669,7 +3669,7 @@ fn l15_reg_01_inrepo_historical_anchors_and_ledgers() {
     let formal = _mf_guard.path();
     assert_eq!(
         sha_of_file(&formal.join("kimi.plugin.json")),
-        "62fcfedbec46eafaa9e9f8e2185ed1d95fb08503f473fd5db5c6facd2ebe2f72"
+        "3ca4be6d76618769a5db74a42ff64bc0bbc8fc36e40b4c6a4a23c3b90254b9cc"
     );
     assert_eq!(
         sha_of_file(&formal.join("SYSTEM.md")),

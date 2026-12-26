@@ -32,6 +32,8 @@
 
 mod support;
 
+use support::caller_fixture;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -86,22 +88,23 @@ fn append_wire_record(paths: &Paths, sid: &str, agent: &str, rec: &Value) {
 }
 
 fn seed_tool_call(paths: &Paths, sid: &str, name: &str, args: &Value) {
-    append_wire_record(
+    let wire = paths
+        .home
+        .join("sessions")
+        .join("wd_test")
+        .join(sid)
+        .join("agents")
+        .join("main")
+        .join("wire.jsonl");
+    caller_fixture::record_caller_call_with_wire(
         paths,
+        &wire,
         sid,
         "main",
-        &json!({
-            "type": "context.append_loop_event",
-            "agentId": "main",
-            "time": now_ms(),
-            "event": {
-                "type": "tool.call",
-                "uuid": format!("u-{}", SEQ.fetch_add(1, Ordering::SeqCst)),
-                "toolCallId": format!("tc-{}", SEQ.fetch_add(1, Ordering::SeqCst)),
-                "name": name,
-                "args": args,
-            }
-        }),
+        &paths.home.to_string_lossy(),
+        name,
+        args,
+        now_ms(),
     );
 }
 
