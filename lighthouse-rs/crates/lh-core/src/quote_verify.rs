@@ -12,7 +12,7 @@ use crate::paths::Paths;
 use crate::state::{Session, State};
 use crate::subagents::{list_agent_wires, read_tail};
 
-pub const EXCLUDED_USER_TEXT_PREFIXES: [&str; 9] = [
+pub const EXCLUDED_USER_TEXT_PREFIXES: [&str; 21] = [
     "<hook_result",
     "【灯塔自动提醒",
     "【灯塔接力包",
@@ -22,7 +22,21 @@ pub const EXCLUDED_USER_TEXT_PREFIXES: [&str; 9] = [
     "<notification",
     "<task-notification",
     "User activated the skill",
+    "<skill-loaded",
+    "<kimi-skill-loaded",
+    "【灯塔写集治理提醒",
+    "【灯塔老板需求账本",
+    "【灯塔风险状态",
+    "【灯塔子代理等待保护",
+    "【灯塔子代理等待提醒",
+    "【灯塔自动生效】",
+    "【灯塔目标注册异常】",
+    "【灯塔换窗助手】",
+    "【上下文测量",
+    "【灯塔】本窗口",
 ];
+
+const LIGHTHOUSE_GUARD_METADATA_KEY: &str = "lighthouse_guard";
 
 const CURRENT_WIRE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const SIBLING_WIRE_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -32,6 +46,26 @@ const SIBLING_MAX_SESSIONS: usize = 12;
 /// Collapses runs of Unicode whitespace into single ASCII spaces and trims ends.
 pub fn normalize_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<&str>>().join(" ")
+}
+
+fn has_lighthouse_guard_tag(v: &Value) -> bool {
+    v.get(LIGHTHOUSE_GUARD_METADATA_KEY)
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Returns `true` when `origin.clientMetadata` (array or single object) carries a non-blank string
+/// `lighthouse_guard` tag written by this plugin's `/steer` producers. Used by both `quote_verify`
+/// extractors and `boss_reqs` (which clones events and strips `clientMetadata` for input-channel text).
+pub fn origin_is_lighthouse_guard(ev: &Value) -> bool {
+    let Some(origin) = ev.get("origin") else {
+        return false;
+    };
+    match origin.get("clientMetadata") {
+        Some(Value::Array(items)) => items.iter().any(has_lighthouse_guard_tag),
+        Some(obj @ Value::Object(_)) => has_lighthouse_guard_tag(obj),
+        _ => false,
+    }
 }
 
 fn clean_real_user_text(raw: &str) -> Option<String> {
@@ -49,8 +83,6 @@ fn clean_real_user_text(raw: &str) -> Option<String> {
 fn is_non_user_block_prefix(t: &str) -> bool {
     let s = t.trim_start();
     EXCLUDED_USER_TEXT_PREFIXES.iter().any(|p| s.starts_with(p))
-        || s.starts_with("<skill-loaded")
-        || s.starts_with("<kimi-skill-loaded")
 }
 
 fn html_unescape_attr(raw: &str) -> String {
@@ -257,7 +289,7 @@ fn non_hook_input_join(ev: &Value) -> String {
                 _ => None,
             };
             if let Some(t) = candidate {
-                // 9 前缀与 `<skill-loaded` 对每个 `input` 文本块逐一检查（防非首块通知/steer/接力/技能正文块借首块正常用户句混入消息池），
+                // `EXCLUDED_USER_TEXT_PREFIXES`（含 `<skill-loaded` 等）对每个 `input` 文本块逐一检查（防非首块通知/steer/接力/技能正文块借首块正常用户句混入消息池），
                 // 再对 join 整体兜底复查。
                 if t.trim().is_empty() || is_non_user_block_prefix(t) {
                     continue;
@@ -293,7 +325,7 @@ fn metadata_display_text(ev: &Value) -> Option<String> {
 }
 
 fn extract_input_channel_text(ev: &Value) -> Option<String> {
-    if !is_real_user_turn_type(ev) {
+    if !is_real_user_turn_type(ev) || origin_is_lighthouse_guard(ev) {
         return None;
     }
     let origin = ev.get("origin")?;
@@ -313,7 +345,9 @@ fn push_unique_norm(out: &mut Vec<String>, text: &str) {
 /// Extracts real user text from real user turn events, excluding hook injections and any text
 /// starting with `EXCLUDED_USER_TEXT_PREFIXES`. Covered real-user shapes:
 /// - `turn.prompt` or `turn.steer` with `origin.kind == "user"` (composer prompt or mid-turn user steer;
-///   system/plugin `/steer` reminders carry `origin.kind == "system_trigger"` or `"steer"` and are excluded);
+///   system-triggered turns with other `origin.kind` are excluded, and plugin `/steer` notify reminders
+///   that arrive as `origin.kind == "user"` with `origin.clientMetadata` carrying a non-blank string
+///   `lighthouse_guard` tag are excluded by `origin_is_lighthouse_guard` regardless of text prefix);
 /// - `origin.kind == "skill_activation"`: returns `None` entirely if `model-tool` triggered (tag,
 ///   `origin.trigger` or event `trigger`). Otherwise reads user-slash `args` attribute of the first
 ///   skill opening tag in `input` when that tag has `trigger="user-slash"` (HTML entities decoded once,
@@ -328,10 +362,11 @@ fn push_unique_norm(out: &mut Vec<String>, text: &str) {
 /// indexes clean non-model-tool `display_text` for `skill_activation` alongside `args` when both exist)
 /// because `display_text` can be a short composer label while the full user prompt lives elsewhere.
 /// The `input` channel is restricted to `origin.kind=="user"` and `turn.prompt`/`turn.steer`, skips
-/// `meta.source=="user prompt submit hook"` items, and excludes `<skill-loaded`/`<kimi-skill-loaded`
-/// blocks plus all 9 `EXCLUDED_USER_TEXT_PREFIXES` per block before joining and re-checking the joined text.
+/// `meta.source=="user prompt submit hook"` items, and excludes `EXCLUDED_USER_TEXT_PREFIXES` (which
+/// includes `<skill-loaded`/`<kimi-skill-loaded`) per block before joining and re-checking joined text.
+/// Events carrying `lighthouse_guard` metadata return `None` before any text channel is read.
 pub fn extract_real_user_text(ev: &Value) -> Option<String> {
-    if !is_real_user_turn_type(ev) {
+    if !is_real_user_turn_type(ev) || origin_is_lighthouse_guard(ev) {
         return None;
     }
     let origin = ev.get("origin")?;
@@ -409,6 +444,9 @@ fn collect_wire_messages(wire: &Path, max_bytes: u64) -> (Vec<String>, u64) {
         let Ok(ev) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if origin_is_lighthouse_guard(&ev) {
+            continue;
+        }
         if let Some(t) = extract_real_user_text(&ev) {
             push_unique_norm(&mut out, &t);
         }
