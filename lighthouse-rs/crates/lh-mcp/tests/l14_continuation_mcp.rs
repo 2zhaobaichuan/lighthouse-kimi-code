@@ -383,7 +383,7 @@ fn l14_reg_01_tools_matrix_8_combos_and_schema_snapshots() {
             .as_object()
             .unwrap()
             .len(),
-        7
+        9
     );
 }
 

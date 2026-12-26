@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod support;
 
 use std::io::Write;
@@ -67,7 +69,7 @@ fn expected_tools() -> Value {
       },
       {
         "name": "defer_handoff",
-        "description": "用户明确叫停换窗时调用：暂停本窗口的换窗提醒 N 分钟（默认 60，最大 1440）。只写一句话“不换窗”不会生效，必须调用本工具。**仅主会话可用（2.4）**：子代理调用、或本会话有子代理正在运行时，一律拒绝。",
+        "description": "用户明确叫停换窗时调用：暂停本窗口的换窗提醒 N 分钟（默认 60，最大 1440）。只写一句话“不换窗”不会生效，必须调用本工具。**仅主会话可用（2.4）**：子代理调用或调用来源不明（wire 凭据缺失/不属于主会话）一律拒绝；本会话有后台子代理正在运行时主会话仍可调用本工具暂停提醒（真正交班 request_window_switch 在子代理运行时仍拒绝）。",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -172,7 +174,7 @@ fn expected_tools() -> Value {
       },
       {
         "name": "record_intent_review",
-        "description": "ICG 意图闸与补全评审：校验分类/6 缺口码闭集（含补全确认 G-CONFIRM）/约束引用/假设/任务与模式真值表；preserved_verbatim 与 mode_action 的 source_quote 做真实用户消息机械子串核验（不做自然语言语义分类），mode_action 切模式另需主会话调用凭据。返回 ok/gate/rejected_reason/asks_remaining/must_ask_before/audit_file。",
+        "description": "ICG 意图闸与补全评审：校验分类/6 缺口码闭集（含补全确认 G-CONFIRM）/约束引用/假设/任务与模式真值表；preserved_verbatim 与 mode_action 的 source_quote 做真实用户消息机械子串核验（不做自然语言语义分类），mode_action 切模式另需主会话调用凭据。普通调用返回 ok/gate/rejected_reason/asks_remaining/must_ask_before/audit_file。可选 risk_consent 子对象登记/撤销风险确认：与本轮意图评审合并进同一主流程单事务（主会话专属 provenance 一次凭据核销，可同传 mode_action/scope/source_quote 一次原子完成；内层 source_quote 省略回退顶层，两者都给各自核验），写 state.goals[goal_id].risk_consent 按 goal_id 跨窗继承且摘要含 covered_risk_kinds；intent_gate=off 时仍写 risk_consent 但忽略 mode_action 并给 note；不豁免硬底线也不改硬闸。",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -242,10 +244,58 @@ fn expected_tools() -> Value {
             },
             "source_quote": {
               "type": "string",
-              "description": "mode_action 时必填真实用户原话引用 ≤500 字，插件做 wire 原话子串核验与主会话凭据核验。"
+              "description": "mode_action 时必填真实用户原话引用 ≤500 字（插件做 wire 原话子串核验与主会话凭据核验）；与 risk_consent 同传时也作 mode_action 原话，并在 risk_consent.source_quote 省略时回退作为风险授权/撤销留痕原话。"
             },
             "scope": { "type": "string", "enum": ["session", "global"], "description": "模式作用域 session|global，仅 mode_action 非空时生效；单独传 scope 会被拒绝；省略时取 intent_gate_scope_default。" },
-            "decision": { "type": "string", "enum": ["ask", "continue", "stop"], "description": "决策：问用户／继续／停下。" }
+            "decision": { "type": "string", "enum": ["ask", "continue", "stop"], "description": "决策：问用户／继续／停下。" },
+            "risk_consent": {
+              "type": "object",
+              "description": "可选：任务危险/敏感操作风险确认与预授权登记（省略或为 null 时保持普通意图闸原行为，含 R10 子代理普通意图申报合同）。传非空对象时与本轮意图评审并入同一主流程、同一 update_state_try 锁内闭包：要求主会话 Pre provenance（子代理 set/revoke 一律拒）并一次核销凭据，可同传 mode_action/scope/顶层 source_quote；存 state.goals[goal_id].risk_consent（摘要含 covered_risk_kinds，仅 active pre_authorized 覆盖的具体 R-* 码），正常同时写会话 intent.gate/mode，intent_gate=off 时不写普通意图状态仅写风险。",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": ["no_risk_task", "ask_on_risk", "pre_authorized"],
+                  "description": "三档风险确认模式：no_risk_task（本任务无危险直接连续做＋非技术停问提示）/ask_on_risk（危险前停问裁决）/pre_authorized（范围内风险免问）。action=set 时必填；action=revoke 时可省略。"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": ["set", "revoke"],
+                  "default": "set",
+                  "description": "set 登记/更新（默认）或 revoke 撤销（置 status=revoked 并保留原授权审计字段）。无论设置或撤销，传 risk_consent 均要求主会话 provenance 通过，子代理一律拒绝。"
+                },
+                "approved_risk_kinds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": ["R-DELETE", "R-EXTERNAL", "R-SPEND", "R-CRED", "R-PROD", "R-SYS", "R-UNTRUSTED_EXEC", "R-ALL"],
+                    "description": "封闭风险类型码或 R-ALL（独立于意图闸 G-* 缺口码）。"
+                  },
+                  "description": "pre_authorized 时必填非空；no_risk_task/ask_on_risk 时须为空数组或省略（不产生豁免）；R-ALL 不得与其它码混传且要求 source_quote 含全部/所有/任何与危险/风险关键词。"
+                },
+                "source_quote": {
+                  "type": "string",
+                  "description": "pre_authorized 或放宽/扩大既有授权时必填（省略或为 null 时回退采用顶层非空 source_quote）；非空白且 UTF-16 ≤500 码元，走 verify_verbatim_quote 严格单条真实用户消息连续子串核验（拒跨段拼接、伪造与接力包/hook/通知/steer/插件提醒注入文本）。与顶层 source_quote 同时提供且不一致时各自独立核验、不要求同句。revoke 与收紧模式可选（revoke 省略时亦回退顶层 source_quote 作撤销留痕并核验），提供即核验。"
+                },
+                "expires_at": {
+                  "type": "integer",
+                  "description": "可选绝对到期毫秒时间戳，须满足 now < expires_at <= now+86400000（合理任务期上限 24h）；now >= expires_at 即判 expired 失效。goal_complete/撤销同样失效。"
+                },
+                "assumptions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": { "type": "string" },
+                      "text": { "type": "string" },
+                      "basis": { "type": "string" },
+                      "impact_if_wrong": { "type": "string" }
+                    },
+                    "description": "单条非技术代决假设（basis 与 impact_if_wrong 必填非空白）。"
+                  },
+                  "description": "老板明确授权非技术代决时记录假设（每条 basis/impact_if_wrong 非空），并在交付汇报集中列出。"
+                }
+              }
+            }
           },
           "required": ["session_id", "classification", "decision"]
         }
@@ -329,7 +379,7 @@ fn expected_tools() -> Value {
       },
       {
         "name": "record_task_induction",
-        "description": "自然语言归纳结构校验：去重/不吞句/约束引用/acceptance 非空/blocking 缺口带码；成功写审计与 induction 六字段，同 hash 不重复落全文。",
+        "description": "自然语言归纳结构校验：去重/不吞句/约束引用/acceptance 非空/blocking 缺口带码；成功写审计与 induction 六字段，同 hash 不重复落全文。可选 requirement_updates 非空数组走主会话专属老板需求账本处置（仅主会话 Pre 凭据一次核销，整批原子回滚；单独处置时传齐 required 归纳空数组 [] 且不与非空归纳卡同传，跳过 N1–N4 且不增 count/task_count）；done=true 的相对 evidence_paths 相对 project_root 解析。",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -409,6 +459,24 @@ fn expected_tools() -> Value {
                   "text": { "type": "string" },
                   "reason": { "type": "string" }
                 }
+              }
+            },
+            "requirement_updates": {
+              "type": "array",
+              "description": "可选：老板需求账本处置列表（1..=50 条且无重复 req_id，主会话专属，一次 Pre 凭据原子提交，不允许改回 unreviewed）。单独处置时传齐顶层 required 归纳空数组 []。done 规则：task 默认 false，done=true 须 evidence_paths 真实存在非空普通文件＋非空 evidence_summary；answered/excluded 省略 done 或传 false（服务端落盘 done=true）；await_user 强制 done=false；非 task 显式传 done:true 拒。",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "req_id": { "type": "string", "description": "目标账本真实 req_id（从 get_context_status.boss_requirements.open_items 或 UPS/Stop 提醒取得）。" },
+                  "disposition": { "type": "string", "enum": ["task", "answered", "excluded", "await_user"] },
+                  "plan_ref": { "type": "string", "description": "task 必填非空且 ≤200 字符（对应目标档案『下一步』位置）。" },
+                  "acceptance": { "type": "array", "items": { "type": "string" }, "description": "task 必填非空字符串数组（1..=20 项且每项非空白）。" },
+                  "reason": { "type": "string", "description": "answered/excluded/await_user 必填非空且 ≤500 字符（answered 答复摘要、excluded 不纳入原因并在汇报说明、await_user 待老板拍板的具体问题）；task 可选。" },
+                  "done": { "type": "boolean", "default": false, "description": "仅 disposition=task 可显式传 true（须配 evidence_paths 与 evidence_summary）或 false；非 task 省略或传 false。" },
+                  "evidence_paths": { "type": "array", "items": { "type": "string" }, "description": "task done=true 必填 1..=20 个存在且 len>0 的普通文件路径（相对路径相对 project_root 解析；解析并 canonicalize 后必须在 project_root 容器内，根外绝对路径/.. 越界/外部符号链接拒，落盘存规范化路径）。" },
+                  "evidence_summary": { "type": "string", "description": "task done=true 必填非空，写清测试/审查/验收结论。" }
+                },
+                "required": ["req_id", "disposition"]
               }
             }
           },
@@ -500,10 +568,12 @@ fn expected_tools() -> Value {
             "session_id": { "type": "string", "description": "本窗口会话ID；必传，且仅主会话调用有效。" },
             "goal_id": { "type": "string", "description": "目标ID；必须存在于 state.goals 且等于当前会话绑定目标。" },
             "action": { "type": "string", "enum": ["grant", "revoke"], "description": "grant=登记或覆盖持续指令；revoke=撤销当前活跃持续指令。" },
-            "mode": { "type": "string", "enum": ["until_done"], "description": "grant 必填；模式封闭枚举，目前仅 until_done。" },
-            "scope": { "type": "array", "items": { "type": "string", "enum": ["production", "toolchain", "maintenance", "research", "mixed"] }, "description": "grant 必填；非空工作线允许域子集，当前 work_line 在其中才生效。" },
-            "stop_conditions": { "type": "array", "items": { "type": "string", "enum": ["goal_complete", "quota_exhausted", "blocked_no_next_step", "hard_gate_requires_user", "user_revoke"] }, "description": "grant 必填；封闭枚举数组，须同时包含 goal_complete 与 quota_exhausted。" },
-            "source_quote": { "type": "string", "description": cont_q_desc }
+            "mode": { "type": "string", "enum": ["until_done"], "description": "grant 必填；模式封闭枚举，目前仅 until_done（allow_subagent_parallel=true 专项授权时不需要）。" },
+            "scope": { "type": "array", "items": { "type": "string", "enum": ["production", "toolchain", "maintenance", "research", "mixed"] }, "description": "grant 必填；非空工作线允许域子集，当前 work_line 在其中才生效（allow_subagent_parallel=true 专项授权时不需要）。" },
+            "stop_conditions": { "type": "array", "items": { "type": "string", "enum": ["goal_complete", "quota_exhausted", "blocked_no_next_step", "hard_gate_requires_user", "user_revoke"] }, "description": "grant 必填；封闭枚举数组，须同时包含 goal_complete 与 quota_exhausted（allow_subagent_parallel=true 专项授权时不需要）。" },
+            "source_quote": { "type": "string", "description": cont_q_desc },
+            "allow_subagent_parallel": { "type": "boolean", "description": "可选 true：老板专项批准子代理并行（独立于普通持续指令，普通任务持续指令不豁免子代理等待守卫）。action=grant 时只需 session_id、goal_id、action=grant、allow_subagent_parallel=true、source_quote（同一真实用户消息连续子串、含「子代理」或 subagent），可选 minutes 默认 60（1-1440），无需 mode/scope/stop_conditions；写会话 subagent_parallel_until 放行主窗口干活工具。action=revoke 且 allow_subagent_parallel=true 时验真原话撤销该并行授权。" },
+            "minutes": { "type": "number", "description": "仅 allow_subagent_parallel=true 专项并行授权使用的有效分钟数：默认 60，范围夹取 1-1440；普通持续指令分支不使用。" }
           },
           "required": ["session_id", "goal_id", "action", "source_quote"]
         }

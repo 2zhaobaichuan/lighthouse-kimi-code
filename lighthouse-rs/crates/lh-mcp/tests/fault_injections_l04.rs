@@ -134,12 +134,19 @@ fn f5_four_concurrent_tool_calls_and_ping_not_blocked() {
     assert!(!r4.is_error, "{}", r4.text);
     assert_eq!(r4.json.unwrap()["minutes"], json!(5));
 
-    // slow request (no proof -> ~1.05s retry wait) must not delay ping
-    let slow = tool_call(
-        101,
+    // slow request (R7: Pre provenance recorded with tool_call_id not yet flushed to wire ->
+    // !view.all_resolved -> full ~1.05s retry wait) must not delay ping.
+    let slow_args =
+        json!({"session_id": SESSION_UNIQUE, "handoff_prompt": "慢请求", "dry_run": true});
+    support::caller_fixture::record_pre_only(
+        &home.paths(),
+        SESSION_UNIQUE,
+        &support::caller_fixture::default_cwd_for_home(home.path()),
         "request_window_switch",
-        json!({"session_id": SESSION_UNIQUE, "handoff_prompt": "慢请求", "dry_run": true}),
+        &slow_args,
+        now_ms(),
     );
+    let slow = tool_call(101, "request_window_switch", slow_args);
     let ping = json!({"jsonrpc": "2.0", "id": 102, "method": "ping"});
     let mut child = Command::new(MCP_BIN)
         .env("KIMI_CODE_HOME", home.path())
@@ -214,7 +221,7 @@ fn f5_four_concurrent_tool_calls_and_ping_not_blocked() {
             .pointer("/result/content/0/text")
             .and_then(Value::as_str)
             .unwrap()
-            .contains("无法从会话记录确认")
+            .contains("来源不明")
     );
 }
 
@@ -222,11 +229,17 @@ fn f5_four_concurrent_tool_calls_and_ping_not_blocked() {
 fn f7_stdin_eof_with_inflight_request_flushes_complete_response() {
     let fx = selftest_fixture("f7");
     let home = &fx.home;
-    let slow = tool_call(
-        55,
+    let slow_args =
+        json!({"session_id": SESSION_UNIQUE, "handoff_prompt": "EOF 在途", "dry_run": true});
+    support::caller_fixture::record_pre_only(
+        &home.paths(),
+        SESSION_UNIQUE,
+        &support::caller_fixture::default_cwd_for_home(home.path()),
         "request_window_switch",
-        json!({"session_id": SESSION_UNIQUE, "handoff_prompt": "EOF 在途", "dry_run": true}),
+        &slow_args,
+        now_ms(),
     );
+    let slow = tool_call(55, "request_window_switch", slow_args);
     let mut input = serde_json::to_string(&slow).unwrap();
     input.push('\n');
     let run = home.run_raw(input.as_bytes(), &[]);
@@ -246,7 +259,7 @@ fn f7_stdin_eof_with_inflight_request_flushes_complete_response() {
         .pointer("/result/content/0/text")
         .and_then(Value::as_str)
         .unwrap();
-    assert!(text.contains("无法从会话记录确认"), "{text}");
+    assert!(text.contains("来源不明"), "{text}");
     assert!(
         run.elapsed_ms >= 1000,
         "slow retry wait expected, elapsed={}ms",

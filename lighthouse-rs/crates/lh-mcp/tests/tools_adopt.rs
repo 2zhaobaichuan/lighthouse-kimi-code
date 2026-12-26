@@ -2,9 +2,9 @@ mod support;
 
 use serde_json::{Value, json};
 use support::{
-    TempHome, add_registered_session, archive_path_in, archive_text, default_archive,
-    default_goal_id, mk_session, now_ms, record_adopt_call, record_switch_call, sess_entry,
-    tool_call, write_text,
+    TempHome, add_registered_session, agent_wire_path, archive_path_in, archive_text,
+    caller_fixture, default_archive, default_goal_id, mk_session, now_ms, record_adopt_call,
+    record_switch_call, sess_entry, tool_call, write_text,
 };
 
 const RELAY_SESSION: &str = "session_nested_relay_read";
@@ -524,13 +524,30 @@ fn host_existing_254_delayed_proof_bounded_wait() {
         "work_line": "toolchain",
         "handoff_intent": "await_user",
     });
+    // Real host order: Pre provenance (with tool_call_id) lands before MCP tools/call starts;
+    // main wire tool.call flushes asynchronously 150ms later and is found by bounded retry.
+    let race_tcid = caller_fixture::record_pre_only(
+        &home.paths(),
+        race_session,
+        &caller_fixture::default_cwd_for_home(home.path()),
+        "request_window_switch",
+        &race_args,
+        now_ms(),
+    );
     let result = std::thread::scope(|scope| {
         let home_ref = home;
         let args_ref = race_args.clone();
         let runner = scope
             .spawn(move || home_ref.run_mcp(&[tool_call(1706, "request_window_switch", args_ref)]));
         std::thread::sleep(std::time::Duration::from_millis(150));
-        record_switch_call(home, race_session, &race_args);
+        caller_fixture::append_wire_tool_call_for_tcid(
+            &agent_wire_path(home, race_session, "main"),
+            "main",
+            "request_window_switch",
+            &race_args,
+            &race_tcid,
+            now_ms(),
+        );
         runner.join().expect("runner thread")
     });
     let out = result.tool(1706);
