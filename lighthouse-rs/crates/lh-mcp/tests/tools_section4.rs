@@ -140,6 +140,8 @@ fn t2_get_context_status_chain() {
             "enforce",
             "hint",
             "continuation",
+            "risk_consent",
+            "boss_requirements",
         ])
     );
     let measured = j["measured"].as_object().expect("measured");
@@ -268,6 +270,8 @@ fn t2_get_context_status_chain() {
             "enforce",
             "hint",
             "continuation",
+            "risk_consent",
+            "boss_requirements",
         ])
     );
 
@@ -301,7 +305,9 @@ fn get_context_status_no_session_when_state_is_empty() {
             "threshold",
             "enforce",
             "note",
-            "continuation"
+            "continuation",
+            "risk_consent",
+            "boss_requirements"
         ])
     );
 }
@@ -883,13 +889,32 @@ fn host_existing_051_052_053_running_subagent_blocks_and_main_allows() {
             .contains("拒绝交班：本会话有子代理正在运行或刚刚活跃")
     );
 
+    // 老板新拍板（2026-12-25）：子代理运行期间主会话仍可调用 defer_handoff 暂停提醒，真正交班（上方 r51）仍拒绝；
+    // 子代理冒充调用仍由 assert_main_caller_allow_subagents 的 agent_id==main 凭据检查拒绝。
     let defer_busy = json!({"session_id": SESSION_NOGATE, "minutes": 5, "reason": "subagent"});
     record_defer_call(home, SESSION_NOGATE, &defer_busy);
     let run2 = home.run_mcp(&[tool_call(36, "defer_handoff", defer_busy)]);
     let r52 = run2.tool(36);
-    assert!(r52.is_error, "{}", r52.text);
-    assert!(r52.text.contains("子代理正在运行"), "{}", r52.text);
-    assert!(r52.text.contains("拒绝暂停换窗提醒"));
+    assert!(!r52.is_error, "{}", r52.text);
+    let r52_json = r52.json.as_ref().expect("r52 json");
+    assert_eq!(r52_json["ok"], json!(true), "{}", r52.text);
+    assert!(
+        r52_json["skip_until"]
+            .as_str()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false),
+        "{}",
+        r52.text
+    );
+    let st_after_r52 = home.state();
+    let skip_ms = st_after_r52.sessions[SESSION_NOGATE]
+        .get_extra("skip_until")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    assert!(
+        skip_ms > now_ms() as f64,
+        "defer_handoff must persist future skip_until: {skip_ms}"
+    );
 
     home.update_state(|s| {
         s["sessions"][SESSION_NOGATE]["subagents"] = json!({});
