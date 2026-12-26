@@ -35,12 +35,15 @@ pub const DEPENDENCY_BASENAMES: [&str; 9] = [
     "poetry.lock",
 ];
 
-/// Normalizes a tool name: trim, lowercase, strip a trailing `.exe`.
+/// Normalizes a tool name: trim, lowercase, strip a trailing `.exe`, and canonicalize the host
+/// `DeleteFile` spelling (`deletefile`) to `delete_file` so both share one delete tool branch.
 pub fn normalize_tool_name(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
-    match lower.strip_suffix(".exe") {
-        Some(stripped) => stripped.to_string(),
-        None => lower,
+    let stripped = lower.strip_suffix(".exe").unwrap_or(&lower);
+    if stripped == "deletefile" {
+        "delete_file".to_string()
+    } else {
+        stripped.to_string()
     }
 }
 
@@ -223,6 +226,9 @@ fn matches_scanned(
                     .unwrap_or(false);
             }
             if is_bash {
+                if scan.shell_expansion_truncated {
+                    return true;
+                }
                 return scan
                     .delete_targets
                     .iter()
@@ -242,6 +248,7 @@ fn scan_pair(command: Option<&str>) -> (BashWriteScan, Vec<Vec<ShellToken>>) {
                 paths: Vec::new(),
                 delete_targets: Vec::new(),
                 has_unparsed_write_like: false,
+                shell_expansion_truncated: false,
                 segments: Vec::new(),
             },
             Vec::new(),
@@ -264,7 +271,12 @@ pub fn check_matches_deny_action(
 }
 
 /// Returns the first matching deny action enabled in `deny_actions`, if any. Runs one shell
-/// tokenization shared across all 6 candidate actions (no per-action re-tokenization).
+/// tokenization shared across all 6 candidate actions (no per-action re-tokenization). When Bash
+/// dynamic-string expansion (`eval` / `env -S`) hits a budget cap (`shell_expansion_truncated`),
+/// fails closed against the enabled `deny_actions` list: `delete_non_temp` is preferred when enabled
+/// (preserving default ledger kind and confirmed-batch non-exemption), otherwise the first enabled
+/// action is returned so truncation cannot hide `git_push`/`publish`/etc. An empty `deny_actions`
+/// list keeps normal (non-truncated) matching only.
 pub fn check_deny_action(
     tool_name: &str,
     command: Option<&str>,
@@ -277,6 +289,19 @@ pub fn check_deny_action(
         .collect();
     let tool_norm = normalize_tool_name(tool_name);
     let (scan, token_segs) = scan_pair(command);
+    if tool_norm == "bash" && scan.shell_expansion_truncated {
+        let chosen = if enabled.contains(&"delete_non_temp") {
+            Some("delete_non_temp")
+        } else {
+            DENY_ACTION_NAMES
+                .iter()
+                .copied()
+                .find(|action| enabled.contains(action))
+        };
+        if let Some(action) = chosen {
+            return Some(action.to_string());
+        }
+    }
     for action in DENY_ACTION_NAMES {
         if enabled.contains(&action)
             && matches_scanned(action, &tool_norm, path, &scan, &token_segs)

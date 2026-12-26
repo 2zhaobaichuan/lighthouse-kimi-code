@@ -68,10 +68,27 @@ fn cmp_key(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Strips trailing `/` and `\` separators while keeping root paths (`/`, `C:/`) non-empty.
+pub(crate) fn strip_trailing_seps_keep_root(s: &str) -> &str {
+    let b = s.as_bytes();
+    let mut end = b.len();
+    let min_len = if b.len() >= 3 && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\') {
+        3
+    } else if b.first() == Some(&b'/') || b.first() == Some(&b'\\') {
+        1
+    } else {
+        0
+    };
+    while end > min_len && (b[end - 1] == b'/' || b[end - 1] == b'\\') {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Single-source path equality for write-scope accounting (case-insensitive and slash-normalized
-/// on Windows).
+/// on Windows; non-root trailing `/` and `\` ignored so `outdir/` equals `outdir`).
 pub fn check_paths_equal(a: &str, b: &str) -> bool {
-    cmp_key(a) == cmp_key(b)
+    cmp_key(strip_trailing_seps_keep_root(a)) == cmp_key(strip_trailing_seps_keep_root(b))
 }
 
 /// True when a normalized scope path is an absolute path form (outside the project root).

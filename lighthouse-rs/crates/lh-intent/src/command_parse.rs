@@ -7,6 +7,10 @@ pub struct BashWriteScan {
     pub paths: Vec<String>,
     pub delete_targets: Vec<String>,
     pub has_unparsed_write_like: bool,
+    /// True when dynamic-string (`eval` / `env -S`) recursion hit a depth/length/segment budget
+    /// bound (or stopped on cap). Consumers fail closed on enabled `deny_actions`, delete
+    /// confirmation exemption, and strict write-scope checks.
+    pub shell_expansion_truncated: bool,
     pub segments: Vec<Vec<String>>,
 }
 
@@ -64,6 +68,7 @@ enum QuoteMode {
     None,
     Single,
     Double,
+    AnsiC,
 }
 
 fn cmd_basename(raw: &str) -> String {
@@ -88,6 +93,13 @@ fn is_env_assign(token: &str) -> bool {
     }
 }
 
+/// GNU `env` post-option assignment token rule (coreutils `env.c` `strchr(arg, '=')`): unlike shell
+/// leading `VAR=val` (`is_env_assign`), GNU `env` consumes any token containing `=` (including
+/// `--ch=.`, `1FOO=bar`, `=val`) as an assignment before the wrapped command word.
+fn is_env_assignment_arg(token: &str) -> bool {
+    token.contains('=')
+}
+
 fn flush_token(cur: &mut String, started: &mut bool, seg: &mut Vec<ShellToken>) {
     if *started {
         seg.push(ShellToken {
@@ -98,34 +110,393 @@ fn flush_token(cur: &mut String, started: &mut bool, seg: &mut Vec<ShellToken>) 
     }
 }
 
-fn strip_env_prefix(argv: Vec<ShellToken>) -> Vec<ShellToken> {
-    let mut idx = 0usize;
-    loop {
-        while idx < argv.len() && is_env_assign(&argv[idx].text) {
-            idx += 1;
+fn is_bash_reserved_word(s: &str) -> bool {
+    matches!(
+        s,
+        "if" | "then"
+            | "elif"
+            | "else"
+            | "while"
+            | "until"
+            | "do"
+            | "for"
+            | "in"
+            | "case"
+            | "esac"
+            | "function"
+            | "select"
+            | "coproc"
+            | "fi"
+            | "done"
+    )
+}
+
+/// `command` is a query when any leading short option token before `--` or the command word
+/// contains `v`/`V` (e.g. `-v`, `-V`, `-pv`, `-p -v`, `-p -V`); `-p` alone and `--` are execution
+/// prefixes (`--` ends option scanning so `command -- -v` is not a query).
+fn command_is_query(argv: &[ShellToken], cmd_idx: usize) -> bool {
+    let mut i = cmd_idx + 1;
+    while i < argv.len() {
+        if argv[i].is_op {
+            i += 2;
+            continue;
         }
-        let env_with_assign = idx + 1 < argv.len()
-            && cmd_basename(&argv[idx].text) == "env"
-            && is_env_assign(&argv[idx + 1].text);
-        if env_with_assign {
-            idx += 1;
-        } else {
+        let opt = argv[i].text.as_str();
+        if opt == "--" || !opt.starts_with('-') || opt.len() <= 1 {
             break;
         }
+        if !opt.starts_with("--") && (opt.contains('v') || opt.contains('V')) {
+            return true;
+        }
+        i += 1;
     }
-    argv[idx..].to_vec()
+    false
+}
+
+/// Parsed GNU `env` `-S`/`--split-string` occurrence: the script string and the index into `args`
+/// (tokens after `env`) where wrapped-command trailing operands begin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EnvSplitString {
+    pub(crate) script: String,
+    pub(crate) trailing_start: usize,
+}
+
+enum EnvOptionStep {
+    Continue(usize),
+    EndOptions(usize),
+    SplitString(EnvSplitString),
+    SplitStringMissingValue,
+    NotAnOption,
+}
+
+/// Single shared GNU `env` option-stepping rule used by BOTH `env_split_string_option` and
+/// `normalize_command_argv_with_flags` so their option boundaries never drift. `args[i]` is a
+/// non-`is_op` token inside env's pre-command region; returns `(step, consumed_chdir)` where
+/// `consumed_chdir` is true only when this step consumes a `-C`/`--chdir` directory option (never
+/// `-u`'s variable name such as `-uC` or `--unset`, and never `--` or `-S` scripts).
+fn step_env_option(args: &[ShellToken], i: usize) -> (EnvOptionStep, bool) {
+    let Some(tok) = args.get(i).filter(|t| !t.is_op) else {
+        return (EnvOptionStep::NotAnOption, false);
+    };
+    let s = tok.text.as_str();
+    if s == "--" {
+        return (EnvOptionStep::EndOptions(i + 1), false);
+    }
+    if s.starts_with("--") {
+        let (name, inline_val) = match s.split_once('=') {
+            Some((n, v)) => (n, Some(v)),
+            None => (s, None),
+        };
+        if name.len() >= 3 && "--split-string".starts_with(name) {
+            let step = match inline_val {
+                Some(script) => EnvOptionStep::SplitString(EnvSplitString {
+                    script: script.to_string(),
+                    trailing_start: i + 1,
+                }),
+                None => match args.get(i + 1).filter(|n| !n.is_op) {
+                    Some(v) => EnvOptionStep::SplitString(EnvSplitString {
+                        script: v.text.clone(),
+                        trailing_start: i + 2,
+                    }),
+                    None => EnvOptionStep::SplitStringMissingValue,
+                },
+            };
+            return (step, false);
+        }
+        if name.len() >= 3 && ("--unset".starts_with(name) || "--chdir".starts_with(name)) {
+            let chdir = "--chdir".starts_with(name);
+            if inline_val.is_some() {
+                return (EnvOptionStep::Continue(i + 1), chdir);
+            }
+            let step = match args.get(i + 1).filter(|n| !n.is_op) {
+                Some(_) => EnvOptionStep::Continue(i + 2),
+                None => EnvOptionStep::Continue(i + 1),
+            };
+            return (step, chdir);
+        }
+        return (EnvOptionStep::Continue(i + 1), false);
+    }
+    if s.starts_with('-') && s.len() > 1 {
+        let cluster = &s[1..];
+        for (pos, ch) in cluster.char_indices() {
+            if ch == 'S' {
+                let rest = &cluster[pos + ch.len_utf8()..];
+                if !rest.is_empty() {
+                    return (
+                        EnvOptionStep::SplitString(EnvSplitString {
+                            script: rest.to_string(),
+                            trailing_start: i + 1,
+                        }),
+                        false,
+                    );
+                }
+                let step = match args.get(i + 1).filter(|n| !n.is_op) {
+                    Some(v) => EnvOptionStep::SplitString(EnvSplitString {
+                        script: v.text.clone(),
+                        trailing_start: i + 2,
+                    }),
+                    None => EnvOptionStep::SplitStringMissingValue,
+                };
+                return (step, false);
+            }
+            if ch == 'u' || ch == 'C' {
+                let chdir = ch == 'C';
+                let rest = &cluster[pos + ch.len_utf8()..];
+                if !rest.is_empty() {
+                    return (EnvOptionStep::Continue(i + 1), chdir);
+                }
+                let step = match args.get(i + 1).filter(|n| !n.is_op) {
+                    Some(_) => EnvOptionStep::Continue(i + 2),
+                    None => EnvOptionStep::Continue(i + 1),
+                };
+                return (step, chdir);
+            }
+        }
+        return (EnvOptionStep::Continue(i + 1), false);
+    }
+    (EnvOptionStep::NotAnOption, false)
+}
+
+/// GNU `env` split-string option lookup over tokens after `env`: returns `None` when no
+/// `-S`/`--split-string` option is present, `Some(None)` when present without its required string
+/// operand, and `Some(Some(EnvSplitString))` with the script value and trailing-operand start index.
+/// Delegates each option token to shared `step_env_option` (same boundary rule as
+/// `normalize_command_argv`): long options (unambiguous prefixes of `--split-string`, `--unset`,
+/// `--chdir`) before short clusters; short clusters scan char-by-char so `-u`/`C` consume attached
+/// rest or next operand (`-uS` is `-u` arg `S`, `-iuS` is `-u` arg `S`, never `-S`) while `S` starts
+/// `-S` (`-iS`). Assignment-like tokens (`is_env_assignment_arg`, `contains('=')`) before `-S` are
+/// skipped so mixed `env FOO=1 -S …` still expands (documented conservative fail-closed); `--` or a
+/// lone `-` before `-S` ends option recognition (`env -- -S …` and `env - -S …` keep `-S` as command
+/// word, no expansion).
+fn env_split_string_option(args: &[ShellToken]) -> Option<Option<EnvSplitString>> {
+    let mut i = 0usize;
+    let mut opts_done = false;
+    while i < args.len() {
+        if args[i].is_op {
+            i += 2;
+            continue;
+        }
+        if !opts_done {
+            match step_env_option(args, i).0 {
+                EnvOptionStep::SplitString(spec) => return Some(Some(spec)),
+                EnvOptionStep::SplitStringMissingValue => return Some(None),
+                EnvOptionStep::EndOptions(next) => {
+                    opts_done = true;
+                    i = next;
+                    continue;
+                }
+                EnvOptionStep::Continue(next) => {
+                    i = next;
+                    continue;
+                }
+                EnvOptionStep::NotAnOption => {}
+            }
+        }
+        if is_env_assignment_arg(&args[i].text) {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    None
+}
+
+/// `normalize_command_argv_with_flags` returns `(normalized_argv, wrapper_dir_changed)` where
+/// `wrapper_dir_changed` accumulates `consumed_chdir` from shared `step_env_option` across wrapper
+/// loop iterations (`normalize_command_argv` is `.0`, returning the exact same Vec unchanged).
+/// Single normalization point for a raw token segment's command prefix: moves leading file
+/// redirection pairs (`is_op` + operand) to the end of the segment (never dropping them, so redirect
+/// write targets and `has_unparsed_write_like` stay intact while `argv[0]` is the command word), and
+/// strips leading `VAR=val` assignments, grouping tokens (`{`, `}`, `(`, `)`, `!`), bash reserved
+/// words (when a non-op token follows), and wrapper prefixes:
+/// - `command`: query (`-v`/`-V`/`-pv` etc.) keeps `command` as argv[0]; execution (`command`,
+///   `-p`, `--`, `-` flags) skips wrapper and its options and continues normalizing.
+/// - `time`: skips `time` and timing flags (`-p`, `--`, `-o <file>`/`-ofile`, other `-` flags).
+/// - `builtin`: skips `builtin` and `--`.
+/// - `env`: skips `env`, its options via shared `step_env_option` (same single source as
+///   `env_split_string_option`: `-`/`--`, short clusters char-by-char with `u`/`C` consuming attached
+///   rest or next non-`is_op` operand and `S` handled by `-S` split-string channel, `-u`/`--unset`
+///   and `-C`/`--chdir` with variable/dir operand plus unambiguous long prefixes and `=`/attached
+///   forms, other boolean `--` options) and subsequent `VAR=val` assignments; when a `-S`/
+///   `--split-string` option is present, keeps `env` outer segment intact for dynamic string
+///   expansion by `expand_raw_segments_into`. After Phase A option scan ends (`--` or non-option),
+///   Phase B consumes a single lone `-` if present and Phase C consumes GNU `env` assignment tokens
+///   (`is_env_assignment_arg`, `contains('=')`), matching coreutils `env.c` post-getopt operand rules.
+fn normalize_command_argv_with_flags(argv: Vec<ShellToken>) -> (Vec<ShellToken>, bool) {
+    let mut wrapper_dir_changed = false;
+    let mut leading_ops: Vec<ShellToken> = Vec::new();
+    let mut idx = 0usize;
+    loop {
+        if idx >= argv.len() {
+            break;
+        }
+        let t = &argv[idx];
+        if t.is_op {
+            leading_ops.push(t.clone());
+            if argv.get(idx + 1).map(|n| !n.is_op).unwrap_or(false) {
+                leading_ops.push(argv[idx + 1].clone());
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+            continue;
+        }
+        let s = t.text.as_str();
+        if is_env_assign(s) || matches!(s, "{" | "}" | "(" | ")" | "!") {
+            idx += 1;
+            continue;
+        }
+        if is_bash_reserved_word(s) && argv[idx + 1..].iter().any(|n| !n.is_op) {
+            idx += 1;
+            continue;
+        }
+        let base = cmd_basename(s);
+        if base == "env" {
+            if env_split_string_option(&argv[idx + 1..]).is_some() {
+                // Keep outer `env -S` segment intact so shared dynamic-string expansion extracts
+                // `-S` script without leaving script text as outer argv[0] or file targets.
+                break;
+            }
+            idx += 1;
+            let mut opts_done = false;
+            let mut dash_checked = false;
+            while idx < argv.len() {
+                let nt = &argv[idx];
+                if nt.is_op {
+                    break;
+                }
+                let es = nt.text.as_str();
+                if !opts_done {
+                    let (step, chdir) = step_env_option(&argv, idx);
+                    wrapper_dir_changed |= chdir;
+                    match step {
+                        EnvOptionStep::EndOptions(next) => {
+                            opts_done = true;
+                            idx = next;
+                            continue;
+                        }
+                        EnvOptionStep::Continue(next) => {
+                            idx = next;
+                            continue;
+                        }
+                        EnvOptionStep::SplitString(_) | EnvOptionStep::SplitStringMissingValue => {
+                            // Already intercepted above by env_split_string_option.is_some().
+                            break;
+                        }
+                        EnvOptionStep::NotAnOption => {
+                            if is_env_assignment_arg(es) {
+                                idx += 1;
+                                continue;
+                            }
+                            opts_done = true;
+                        }
+                    }
+                }
+                if !dash_checked {
+                    dash_checked = true;
+                    if es == "-" {
+                        idx += 1;
+                        continue;
+                    }
+                }
+                if is_env_assignment_arg(es) {
+                    idx += 1;
+                    continue;
+                }
+                break;
+            }
+            continue;
+        }
+        if base == "command" {
+            if command_is_query(&argv, idx) {
+                break;
+            }
+            idx += 1;
+            while idx < argv.len() {
+                let nt = &argv[idx];
+                if nt.is_op {
+                    break;
+                }
+                let cs = nt.text.as_str();
+                if cs == "--" {
+                    idx += 1;
+                    break;
+                }
+                if cs.starts_with('-') {
+                    idx += 1;
+                    continue;
+                }
+                break;
+            }
+            continue;
+        }
+        if base == "time" {
+            idx += 1;
+            while idx < argv.len() {
+                let nt = &argv[idx];
+                if nt.is_op {
+                    break;
+                }
+                let ts = nt.text.as_str();
+                if ts == "--" {
+                    idx += 1;
+                    break;
+                }
+                if ts == "-o" {
+                    if argv.get(idx + 1).map(|n| !n.is_op).unwrap_or(false) {
+                        idx += 2;
+                    } else {
+                        idx += 1;
+                    }
+                    continue;
+                }
+                if ts.starts_with('-') && ts.len() > 1 {
+                    idx += 1;
+                    continue;
+                }
+                break;
+            }
+            continue;
+        }
+        if base == "builtin" {
+            idx += 1;
+            while let Some(nt) = argv.get(idx) {
+                if !nt.is_op && nt.text == "--" {
+                    idx += 1;
+                } else {
+                    break;
+                }
+            }
+            continue;
+        }
+        break;
+    }
+    let cleaned = if idx >= argv.len() {
+        leading_ops
+    } else {
+        let mut rest = argv[idx..].to_vec();
+        rest.extend(leading_ops);
+        rest
+    };
+    (cleaned, wrapper_dir_changed)
+}
+
+fn normalize_command_argv(argv: Vec<ShellToken>) -> Vec<ShellToken> {
+    normalize_command_argv_with_flags(argv).0
 }
 
 fn flush_segment(
     cur: &mut String,
     started: &mut bool,
     seg: &mut Vec<ShellToken>,
-    out: &mut Vec<Vec<ShellToken>>,
+    out: &mut Vec<(Vec<ShellToken>, bool)>,
 ) {
     flush_token(cur, started, seg);
-    let cleaned = strip_env_prefix(std::mem::take(seg));
-    if !cleaned.is_empty() {
-        out.push(cleaned);
+    let (cleaned, wrapper_dir) = normalize_command_argv_with_flags(std::mem::take(seg));
+    if !cleaned.is_empty() || wrapper_dir {
+        // Keep bare consumed `-C` prefixes (no trailing command word) as marker entries so the
+        // fail-closed cd-exemption check sees their flag; `scan_shell_segments` filters empty segs.
+        out.push((cleaned, wrapper_dir));
     }
 }
 
@@ -185,13 +556,131 @@ fn handle_redirect(
     false
 }
 
-/// Single internal shell scanner producing tokens with unquoted redirect-operator provenance.
-/// Splits on unquoted `&&`, `||`, `;`, `|`, `|&` and single background `&`; handles `&>`/`&>>` via
-/// the shared redirect handler; honors quotes and backslash escapes; emits unquoted file `>`/`>>`
-/// as tokens with `is_op=true` (adjacent numeric fd prefixes absorbed, fd `>&` consumed); strips
-/// leading env prefixes. Thin text projection via `normalize_shell_segments` uses this one pass.
-pub(crate) fn tokenize_shell_segments(command: &str) -> Vec<Vec<ShellToken>> {
-    let mut out: Vec<Vec<ShellToken>> = Vec::new();
+fn push_radix_escape(
+    cur: &mut String,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    radix: u32,
+    max_digits: usize,
+    esc_letter: char,
+) {
+    let mut val: u32 = 0;
+    let mut count = 0usize;
+    while count < max_digits {
+        let Some(&c) = chars.peek() else {
+            break;
+        };
+        let Some(d) = c.to_digit(radix) else {
+            break;
+        };
+        val = val.wrapping_mul(radix).wrapping_add(d);
+        chars.next();
+        count += 1;
+    }
+    if count == 0 {
+        cur.push('\\');
+        cur.push(esc_letter);
+    } else {
+        cur.push(char::from_u32(val).unwrap_or('\u{FFFD}'));
+    }
+}
+
+/// ANSI-C `$'…'` escape decoder: pushes decoded characters directly into current token buffer
+/// (decoded `\n` stays inside the token and never becomes a segment separator). Unknown escapes
+/// preserve the backslash (bash `\q` → `\q`); `\<LF>`/`\<CRLF>` are line continuations removed.
+fn push_ansi_escape(cur: &mut String, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.peek().copied() {
+        None => cur.push('\\'),
+        Some('\'') => {
+            chars.next();
+            cur.push('\'');
+        }
+        Some('"') => {
+            chars.next();
+            cur.push('"');
+        }
+        Some('\\') => {
+            chars.next();
+            cur.push('\\');
+        }
+        Some('n') => {
+            chars.next();
+            cur.push('\n');
+        }
+        Some('t') => {
+            chars.next();
+            cur.push('\t');
+        }
+        Some('r') => {
+            chars.next();
+            cur.push('\r');
+        }
+        Some('a') => {
+            chars.next();
+            cur.push('\x07');
+        }
+        Some('b') => {
+            chars.next();
+            cur.push('\x08');
+        }
+        Some('f') => {
+            chars.next();
+            cur.push('\x0c');
+        }
+        Some('v') => {
+            chars.next();
+            cur.push('\x0b');
+        }
+        Some('e' | 'E') => {
+            chars.next();
+            cur.push('\x1b');
+        }
+        Some('\n') => {
+            chars.next();
+        }
+        Some('\r') => {
+            chars.next();
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            } else {
+                cur.push('\\');
+                cur.push('\r');
+            }
+        }
+        Some('x') => {
+            chars.next();
+            push_radix_escape(cur, chars, 16, 2, 'x');
+        }
+        Some('u') => {
+            chars.next();
+            push_radix_escape(cur, chars, 16, 4, 'u');
+        }
+        Some('U') => {
+            chars.next();
+            push_radix_escape(cur, chars, 16, 8, 'U');
+        }
+        Some('0'..='7') => {
+            push_radix_escape(cur, chars, 8, 3, '0');
+        }
+        Some(other) => {
+            chars.next();
+            cur.push('\\');
+            cur.push(other);
+        }
+    }
+}
+
+/// Single internal shell scanner producing normalized command segments with `is_op` redirect tags.
+/// Splits segments on unquoted `&&`, `||`, `;`, `|`, `|&`, `&`, subshell `(` / `)` and unquoted
+/// newline/CRLF; removes unquoted/double-quoted backslash line continuations (`\<LF>` and `\<CRLF>`)
+/// with no inserted space; treats unquoted word-initial `#` to end-of-line as a comment (ending with
+/// a segment break at its newline); honors single/double quotes, ANSI-C `$'…'` (with escape decoding
+/// into token buffer), and locale `$"…"` (same as `"…"` without catalog translation), concatenating
+/// adjacent quoted/unquoted parts of the same word into one token without letting quoted newlines
+/// split segments; normalizes each segment's leading env/wrapper/grouping tokens via
+/// `normalize_command_argv_with_flags` so `argv[0]` is the effective command word and each segment
+/// carries its `(argv, wrapper_dir_changed)` pair.
+fn tokenize_shell_segments_raw(command: &str) -> Vec<(Vec<ShellToken>, bool)> {
+    let mut out: Vec<(Vec<ShellToken>, bool)> = Vec::new();
     let mut seg: Vec<ShellToken> = Vec::new();
     let mut cur = String::new();
     let mut started = false;
@@ -210,16 +699,72 @@ pub(crate) fn tokenize_shell_segments(command: &str) -> Vec<Vec<ShellToken>> {
             QuoteMode::Double => match ch {
                 '"' => mode = QuoteMode::None,
                 '\\' => {
-                    if let Some(next) = chars.next() {
-                        cur.push(next);
+                    let mut look = chars.clone();
+                    match look.next() {
+                        Some('\n') => {
+                            chars.next();
+                        }
+                        Some('\r') => {
+                            if look.peek() == Some(&'\n') {
+                                chars.next();
+                                chars.next();
+                            } else if let Some(next) = chars.next() {
+                                cur.push(next);
+                            }
+                        }
+                        Some(next) => {
+                            chars.next();
+                            cur.push(next);
+                        }
+                        None => {}
                     }
                 }
                 _ => cur.push(ch),
             },
+            QuoteMode::AnsiC => {
+                if ch == '\'' {
+                    mode = QuoteMode::None;
+                } else if ch == '\\' {
+                    push_ansi_escape(&mut cur, &mut chars);
+                } else {
+                    cur.push(ch);
+                }
+            }
             QuoteMode::None => match ch {
                 '\\' => {
-                    if let Some(next) = chars.next() {
-                        cur.push(next);
+                    let mut look = chars.clone();
+                    match look.next() {
+                        Some('\n') => {
+                            chars.next();
+                        }
+                        Some('\r') => {
+                            if look.peek() == Some(&'\n') {
+                                chars.next();
+                                chars.next();
+                            } else if let Some(next) = chars.next() {
+                                cur.push(next);
+                                started = true;
+                            }
+                        }
+                        Some(next) => {
+                            chars.next();
+                            cur.push(next);
+                            started = true;
+                        }
+                        None => {}
+                    }
+                }
+                '$' => {
+                    if chars.peek() == Some(&'\'') {
+                        chars.next();
+                        mode = QuoteMode::AnsiC;
+                        started = true;
+                    } else if chars.peek() == Some(&'"') {
+                        chars.next();
+                        mode = QuoteMode::Double;
+                        started = true;
+                    } else {
+                        cur.push('$');
                         started = true;
                     }
                 }
@@ -230,6 +775,33 @@ pub(crate) fn tokenize_shell_segments(command: &str) -> Vec<Vec<ShellToken>> {
                 '"' => {
                     mode = QuoteMode::Double;
                     started = true;
+                }
+                '\n' => {
+                    flush_segment(&mut cur, &mut started, &mut seg, &mut out);
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    flush_segment(&mut cur, &mut started, &mut seg, &mut out);
+                }
+                '#' if !started => {
+                    while let Some(&nc) = chars.peek() {
+                        if nc == '\n' || nc == '\r' {
+                            break;
+                        }
+                        chars.next();
+                    }
+                    if chars.peek() == Some(&'\r') {
+                        chars.next();
+                    }
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    flush_segment(&mut cur, &mut started, &mut seg, &mut out);
+                }
+                '(' | ')' => {
+                    flush_segment(&mut cur, &mut started, &mut seg, &mut out);
                 }
                 '&' => {
                     if chars.peek() == Some(&'&') {
@@ -270,17 +842,294 @@ pub(crate) fn tokenize_shell_segments(command: &str) -> Vec<Vec<ShellToken>> {
     out
 }
 
-/// Splits a shell command on unquoted `&&`, `||`, `;`, `|` into per-command argv vectors.
-/// Single/double quotes and backslash escapes are honored (single quotes literal, double quotes
-/// and unquoted `\` escape the next char). Quote characters do not enter tokens. Unquoted `>`/`>>`
-/// become standalone tokens inside the segment. Leading `VAR=val` assignments (and `env VAR=val`
-/// prefixes) are stripped; empty segments are omitted. Thin text projection of the single
-/// `tokenize_shell_segments` scanner (no second tokenizer).
+const EVAL_MAX_DEPTH: usize = 4;
+const EVAL_MAX_SCRIPT_CHARS: usize = 32_768;
+const SHELL_MAX_EXPANDED_SEGMENTS: usize = 256;
+
+struct SegmentExpansion {
+    segments: Vec<Vec<ShellToken>>,
+    dir_flags: Vec<bool>,
+    shell_expansion_truncated: bool,
+}
+
+fn push_expanded_segment(state: &mut SegmentExpansion, seg: Vec<ShellToken>, dir_flag: bool) {
+    if state.segments.len() >= SHELL_MAX_EXPANDED_SEGMENTS {
+        state.shell_expansion_truncated = true;
+        return;
+    }
+    state.segments.push(seg);
+    state.dir_flags.push(dir_flag);
+}
+
+fn eval_joined_script(seg: &[ShellToken]) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let mut i = 1usize;
+    while i < seg.len() {
+        if seg[i].is_op {
+            i += 2;
+            continue;
+        }
+        if !seg[i].text.is_empty() {
+            parts.push(seg[i].text.as_str());
+        }
+        i += 1;
+    }
+    // bash `eval` consumes a single leading `--` option terminator (only one, not a loop).
+    if parts.first().copied() == Some("--") {
+        parts.remove(0);
+    }
+    parts.join(" ")
+}
+
+/// Appends one already-lexed trailing argv operand as a single-quoted shell word so re-tokenization
+/// reproduces the exact GNU `env` appended argv element (no space re-splitting, no `;`/`>` operator
+/// or `$`/backtick interpretation from argument text). Embedded `'` becomes `'\''`.
+fn push_shell_quoted_arg(out: &mut String, text: &str) {
+    out.push('\'');
+    for ch in text.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+}
+
+/// GNU `env` dynamic script from `args` (`seg[1..]`) and the matched `-S` occurrence: `-S` script text
+/// followed by remaining non-`is_op` trailing operands (skipping outer `is_op` redirection pairs, which
+/// stay in the outer `env` segment's `paths`; any `--` after the `-S` operand is passed to the wrapped
+/// command per real GNU `env` 8.32 behaviour). Empty script with trailing operands yields those
+/// operands as command argv (`env -S '' foo` → command `foo`).
+fn env_dynamic_script(args: &[ShellToken], split: Option<EnvSplitString>) -> String {
+    let Some(spec) = split else {
+        return String::new();
+    };
+    let mut script = spec.script;
+    let mut i = spec.trailing_start.min(args.len());
+    while i < args.len() {
+        if args[i].is_op {
+            i += 2;
+            continue;
+        }
+        script.push(' ');
+        push_shell_quoted_arg(&mut script, &args[i].text);
+        i += 1;
+    }
+    script
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DynamicScriptKind {
+    Eval,
+    EnvSplit,
+}
+
+fn segment_dynamic_script_and_kind(seg: &[ShellToken]) -> Option<(String, DynamicScriptKind)> {
+    let first = seg.first().filter(|t| !t.is_op)?;
+    let base = cmd_basename(&first.text);
+    if base == "eval" {
+        return Some((eval_joined_script(seg), DynamicScriptKind::Eval));
+    }
+    if base == "env"
+        && let Some(script_opt) = env_split_string_option(&seg[1..])
+    {
+        return Some((
+            env_dynamic_script(&seg[1..], script_opt),
+            DynamicScriptKind::EnvSplit,
+        ));
+    }
+    None
+}
+
+/// Dynamic-string script of an already-normalized segment (`eval` joined args with single leading
+/// `--` skipped, or GNU `env` `-S`/`--split-string` script plus trailing operands), `None` for
+/// non-dynamic segments. `Some("")` means dynamic executor with empty script and no trailing operands
+/// (no inner segments, outer segment still fail-closed).
+fn segment_dynamic_script(seg: &[ShellToken]) -> Option<String> {
+    segment_dynamic_script_and_kind(seg).map(|(script, _)| script)
+}
+
+/// Single source of truth for dynamic string executors (`eval`, `env -S`/`--split-string`) whose
+/// outer segments must deny delete-confirmation exemption (fail-closed cd-equivalent guard).
+fn segment_has_dynamic_string_exec(seg: &[ShellToken]) -> bool {
+    segment_dynamic_script(seg).is_some()
+}
+
+fn expand_raw_segments_into(
+    raw: Vec<(Vec<ShellToken>, bool)>,
+    seg_depth: usize,
+    state: &mut SegmentExpansion,
+) {
+    for (seg, dir_flag) in raw {
+        if state.segments.len() >= SHELL_MAX_EXPANDED_SEGMENTS {
+            state.shell_expansion_truncated = true;
+            break;
+        }
+        let dyn_script = segment_dynamic_script_and_kind(&seg);
+        // Keep the outer segment itself (so outer `eval`/`env -S` stays visible to fail-closed checks).
+        push_expanded_segment(state, seg.clone(), dir_flag);
+        let Some((script, kind)) = dyn_script else {
+            continue;
+        };
+        if script.is_empty() {
+            continue;
+        }
+        let inner_depth = seg_depth + 1;
+        if inner_depth > EVAL_MAX_DEPTH || script.chars().count() > EVAL_MAX_SCRIPT_CHARS {
+            state.shell_expansion_truncated = true;
+            continue;
+        }
+        let inner_raw = tokenize_shell_segments_raw(&script);
+        let inner_segments: Vec<(Vec<ShellToken>, bool)> = match kind {
+            DynamicScriptKind::Eval => inner_raw,
+            DynamicScriptKind::EnvSplit => inner_raw
+                .into_iter()
+                .filter_map(|(inner_seg, _)| {
+                    let mut argv = Vec::with_capacity(inner_seg.len() + 1);
+                    argv.push(ShellToken {
+                        text: "env".to_string(),
+                        is_op: false,
+                    });
+                    argv.extend(inner_seg);
+                    let norm = normalize_command_argv(argv);
+                    if norm.is_empty() {
+                        None
+                    } else {
+                        Some((norm, false))
+                    }
+                })
+                .collect(),
+        };
+        expand_raw_segments_into(inner_segments, inner_depth, state);
+    }
+}
+
+/// `scan_shell_segments_inner` runs the one lex+normalize+recursive expansion pipeline and returns
+/// `(segments_with_optional_bare_chdir_markers, parallel_wrapper_dir_flags, shell_expansion_truncated)`;
+/// `scan_shell_segments` drops empty marker segments so its segments and `truncated` outputs stay
+/// byte-identical to R15 for every input and its signature is unchanged.
+/// Single canonical shell scan entry for ALL downstream consumers (blacklist/deny actions,
+/// write targets, delete targets, strict/advisory scope scan, `normalize_shell_segments` and
+/// `check_bash_changes_directory`): lexes via `tokenize_shell_segments_raw` (which normalizes
+/// segment prefixes via `normalize_command_argv`), keeps outer `eval` / `env -S` segments AND
+/// recursively appends inner segments from dynamic script strings (`eval` args joined with a space
+/// after skipping one leading `--`, or GNU `env -S`/`--split-string` script with remaining non-`is_op`
+/// trailing operands appended as single-quoted argv words).
+/// Returns `(expanded_segments, shell_expansion_truncated)`. Budgets: inner recursion depth <= 4
+/// (first-level inner = depth 1), script <= 32,768 chars, total segments <= 256.
+/// Exceeding any budget sets `shell_expansion_truncated = true` for fail-closed handling.
+fn scan_shell_segments_inner(command: &str) -> (Vec<Vec<ShellToken>>, Vec<bool>, bool) {
+    let raw = tokenize_shell_segments_raw(command);
+    let mut state = SegmentExpansion {
+        segments: Vec::with_capacity(raw.len().min(SHELL_MAX_EXPANDED_SEGMENTS)),
+        dir_flags: Vec::with_capacity(raw.len().min(SHELL_MAX_EXPANDED_SEGMENTS)),
+        shell_expansion_truncated: false,
+    };
+    expand_raw_segments_into(raw, 0, &mut state);
+    debug_assert_eq!(state.segments.len(), state.dir_flags.len());
+    (
+        state.segments,
+        state.dir_flags,
+        state.shell_expansion_truncated,
+    )
+}
+
+pub(crate) fn scan_shell_segments(command: &str) -> (Vec<Vec<ShellToken>>, bool) {
+    let (segments, _dir_flags, truncated) = scan_shell_segments_inner(command);
+    // Filter bare chdir marker entries (empty normalized seg with wrapper_dir=true) so external
+    // `scan_shell_segments` segments/truncated are identical to R15 for every input.
+    let non_empty: Vec<Vec<ShellToken>> =
+        segments.into_iter().filter(|seg| !seg.is_empty()).collect();
+    (non_empty, truncated)
+}
+
+/// Splits a shell command into normalized + `eval`-expanded per-command argv vectors (text view
+/// of `scan_shell_segments` segments; leading redirect pairs sit after the command word).
 pub fn normalize_shell_segments(command: &str) -> Vec<Vec<String>> {
-    tokenize_shell_segments(command)
+    scan_shell_segments(command)
+        .0
         .into_iter()
         .map(|seg| seg.into_iter().map(|t| t.text).collect())
         .collect()
+}
+
+/// True when any expanded command segment's command word is `cd`, `pushd`, `chdir`, `Set-Location`,
+/// or a dynamic string executor (`eval` or `env -S`/`--split-string`, via shared
+/// `segment_has_dynamic_string_exec` on retained outer segments and expanded inner segments), OR
+/// when the single `scan_shell_segments` normalization pipeline recorded a consumed `env` directory
+/// option (`-C`/`--chdir` via shared `step_env_option`, `wrapper_dir` flag; `-u` variable values never
+/// set it), OR when a segment has a global `git -C` directory option before its subcommand
+/// (`segment_has_git_chdir`), OR when shell expansion hit a budget cap (`shell_expansion_truncated`).
+/// Quoted strings like `echo "cd sub"` have command word `echo` and never match. Used only for
+/// delete-confirmation exemption fail-closed judgement so wrapper chdir cannot redirect a batch's
+/// declared targets to another directory.
+pub fn check_bash_changes_directory(command: &str) -> bool {
+    let (segments, dir_flags, truncated) = scan_shell_segments_inner(command);
+    if truncated {
+        return true;
+    }
+    segments
+        .iter()
+        .zip(dir_flags.iter())
+        .any(|(seg, wrapper_dir)| {
+            if *wrapper_dir || segment_has_dynamic_string_exec(seg) || segment_has_git_chdir(seg) {
+                return true;
+            }
+            seg.first()
+                .filter(|t| !t.is_op)
+                .map(|t| cmd_basename(&t.text))
+                .is_some_and(|name| {
+                    matches!(name.as_str(), "cd" | "pushd" | "chdir" | "set-location")
+                })
+        })
+}
+
+/// True when `git` segment has a global `-C` (`-C DIR` or attached `-Csrc`) option before the first
+/// positional (git subcommand). Steps options identically to `positionals_with_opts` so `-c`/`--git-dir`
+/// value tokens containing `-C` are skipped as values, not misread as `-C`; after subcommand or after
+/// `--` (`git commit -C HEAD`, `git -- -C ...`) returns false.
+fn segment_has_git_chdir(seg: &[ShellToken]) -> bool {
+    let Some(first) = seg.first().filter(|t| !t.is_op) else {
+        return false;
+    };
+    if cmd_basename(&first.text) != "git" {
+        return false;
+    }
+    let value_flags = tool_value_flags("git");
+    let mut i = 1usize;
+    let mut after_dd = false;
+    while i < seg.len() {
+        let t = &seg[i];
+        if t.is_op {
+            i += 2;
+            continue;
+        }
+        if t.text.is_empty() {
+            i += 1;
+            continue;
+        }
+        if !after_dd && t.text == "--" {
+            after_dd = true;
+            i += 1;
+            continue;
+        }
+        if !after_dd && t.text.starts_with('-') && t.text.len() > 1 {
+            if !t.text.starts_with("--") && t.text.starts_with("-C") {
+                return true;
+            }
+            let exact_value_flag = value_flags.contains(&t.text.as_str());
+            let skip = if !t.text.contains('=') && exact_value_flag {
+                2
+            } else {
+                1
+            };
+            i += skip;
+            continue;
+        }
+        return false;
+    }
+    false
 }
 
 /// Single option/positional iterator over tokens after `argv[0]` (command word).
@@ -551,10 +1400,10 @@ fn is_del_switch(lower_t: &str) -> bool {
 pub(crate) fn check_bash_write_scan_with_tokens(
     command: &str,
 ) -> (BashWriteScan, Vec<Vec<ShellToken>>) {
-    let segments = tokenize_shell_segments(command);
+    let (segments, shell_expansion_truncated) = scan_shell_segments(command);
     let mut paths: Vec<String> = Vec::new();
     let mut delete_targets: Vec<String> = Vec::new();
-    let mut has_unparsed_write_like = false;
+    let mut has_unparsed_write_like = shell_expansion_truncated;
 
     for argv in &segments {
         if argv.is_empty() {
@@ -682,6 +1531,53 @@ pub(crate) fn check_bash_write_scan_with_tokens(
                 push_dedup(&mut delete_targets, &t.text);
                 j += 1;
             }
+        } else if cmd == "find" && argv.iter().any(|t| !t.is_op && t.text == "-delete") {
+            let mut roots: Vec<String> = Vec::new();
+            let mut fi = 1usize;
+            while fi < argv.len() {
+                let t = &argv[fi];
+                if t.is_op {
+                    fi += 2;
+                    continue;
+                }
+                if t.text.starts_with('-') || t.text.starts_with('!') || t.text.starts_with('(') {
+                    break;
+                }
+                if !t.text.is_empty() {
+                    push_dedup(&mut roots, &t.text);
+                }
+                fi += 1;
+            }
+            if roots.is_empty() {
+                push_dedup(&mut delete_targets, ".");
+            } else {
+                for r in roots {
+                    push_dedup(&mut delete_targets, &r);
+                }
+            }
+        } else if cmd == "git"
+            && let Some((pos, "clean")) = first_subcommand(argv, tool_value_flags("git"))
+        {
+            let has_force = argv.iter().skip(pos + 1).any(|t| {
+                !t.is_op
+                    && (t.text == "--force"
+                        || (t.text.starts_with('-')
+                            && !t.text.starts_with("--")
+                            && t.text.len() > 1
+                            && t.text[1..].contains('f')))
+            });
+            if has_force {
+                let pos_args = positionals_with_opts(&argv[pos..], &["-e", "--exclude"]);
+                if pos_args.is_empty() {
+                    push_dedup(&mut delete_targets, ".");
+                } else {
+                    for (_, p) in pos_args {
+                        if !p.is_empty() {
+                            push_dedup(&mut delete_targets, p);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -693,6 +1589,7 @@ pub(crate) fn check_bash_write_scan_with_tokens(
         paths,
         delete_targets,
         has_unparsed_write_like,
+        shell_expansion_truncated,
         segments: text_segments,
     };
     (scan, segments)

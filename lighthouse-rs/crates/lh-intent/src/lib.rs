@@ -16,7 +16,9 @@ pub use blacklist::{
     DENY_ACTION_NAMES, check_deny_action, check_is_temp_delete_path, check_is_write_tool,
     check_matches_deny_action, normalize_deny_action, normalize_tool_name,
 };
-pub use command_parse::{BashWriteScan, check_bash_write_scan, normalize_shell_segments};
+pub use command_parse::{
+    BashWriteScan, check_bash_changes_directory, check_bash_write_scan, normalize_shell_segments,
+};
 pub use enums::{
     Classification, Decision, GapCode, Gate, IntentGateConfig, IntentMode, ScopeKind,
     check_is_normal_budget_code, check_is_three_code, normalize_classification, normalize_decision,

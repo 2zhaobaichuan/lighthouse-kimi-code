@@ -888,7 +888,11 @@ pub fn normalize_violation_resolutions(
                 "out_of_scope" => match item.path.as_deref() {
                     Some(p) if crate::command_parse::is_null_device_path(p) => true,
                     Some(p) => {
-                        check_path_in_scope(scope_paths, p)
+                        let p_trim = crate::paths::strip_trailing_seps_keep_root(p);
+                        check_path_in_scope(scope_paths, p_trim)
+                            || scope_paths
+                                .iter()
+                                .any(|d| crate::paths::check_paths_equal(d, p))
                             || settled_files.iter().any(|f| {
                                 crate::paths::check_paths_equal(&f.path, p)
                                     && f.recorded_at >= item.at
