@@ -105,10 +105,10 @@ fn pkg_manifest_self_consistent_and_two_builds_byte_identical() {
     }
 
     let sys_bytes = fs::read(out1.join("SYSTEM.md")).unwrap();
-    assert_eq!(sys_bytes.len(), 31403, "candidate SYSTEM.md bytes");
+    assert_eq!(sys_bytes.len(), 31884, "candidate SYSTEM.md bytes");
     assert!(sys_bytes.len() < 32_000 && sys_bytes.len() < 32_768);
-    assert_eq!(rep1.system_md_bytes, 31403);
-    assert_eq!(rep1.added_section_lines, 47);
+    assert_eq!(rep1.system_md_bytes, 31884);
+    assert_eq!(rep1.added_section_lines, 51);
 
     let readme = fs::read_to_string(out1.join("README.md")).unwrap();
     assert!(
@@ -157,4 +157,44 @@ fn pkg_cli_pure_help_and_error_branches() {
     assert_eq!(rc_miss, 2);
     assert!(out_miss.is_empty());
     assert!(err_miss.contains("缺少值"), "{err_miss}");
+}
+
+#[test]
+fn r5_pkg_version_titles_and_subagent_contract_docs_consistent() {
+    let tmp = TempRoot::new("r5docs");
+    let out = tmp.0.join("out");
+    let rep = build_windows_package(&formal_dir(), &locate_bin_dir(), &out).expect("build r5 docs");
+    assert_eq!(rep.system_md_bytes, 31884);
+    let sys = fs::read_to_string(out.join("SYSTEM.md")).unwrap();
+    assert!(
+        sys.starts_with("# 灯塔协议 3.0（Lighthouse Protocol 3.0）"),
+        "SYSTEM H1 3.0: {}",
+        sys.lines().next().unwrap_or("")
+    );
+    assert!(!sys.lines().next().unwrap_or("").contains("2.8"));
+    assert!(sys.contains("allow_subagent_parallel=true") && sys.contains("普通持续指令不豁免"));
+    assert!(
+        sys.contains("`find -delete`/`git clean -f`") && sys.contains("`mv` 走写目标 scope/strict")
+    );
+
+    let readme = fs::read_to_string(out.join("README.md")).unwrap();
+    assert!(readme.contains("## 第一层：灯塔协议 3.0（全局默认，按目标读档）"));
+    assert!(readme.contains("## 第二层：目标化接力包（3.0）"));
+    assert!(
+        readme.contains("mcp__evil__taskoutput")
+            && readme.contains("record_co_")
+            && readme.contains("record_sco_")
+    );
+    assert!(
+        readme.contains("独立于 `governance_enabled`")
+            && readme.contains("allow_subagent_parallel=true")
+    );
+
+    let skill = fs::read_to_string(out.join("skills/lighthouse-protocol/SKILL.md")).unwrap();
+    assert!(skill.contains("description: 灯塔协议 3.0 全量规程"));
+    assert!(skill.contains("# 灯塔协议 3.0 · 全局规程与多目标接力"));
+    assert!(
+        !skill.contains("有子代理运行 → 拒绝；从会话"),
+        "SKILL 工具层旧矛盾句已替换"
+    );
 }

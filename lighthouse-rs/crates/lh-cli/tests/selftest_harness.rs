@@ -23,7 +23,7 @@ fn s1_ledger_is_274_contiguous_unique_rows() {
     let unique: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(unique.len(), 274);
     assert_eq!(rows[31].id, "HOST-EXISTING-032");
-    assert_eq!(rows[31].name, "initialize 返回插件版本 2.8.0");
+    assert_eq!(rows[31].name, "initialize 返回插件版本 3.0");
     assert_eq!(rows[263].id, "HOST-EXISTING-264");
     assert_eq!(
         rows[263].name,

@@ -257,6 +257,27 @@ fn l11a_pkg01_package_structure_and_manifest() {
         m["interface"]["displayName"],
         base_m["interface"]["displayName"]
     );
+    assert_eq!(m["interface"]["displayName"], "灯塔协议 · 超长工程解决方案");
+    assert_eq!(
+        m["interface"]["shortDescription"],
+        "灯塔协议 3.0（Rust 原生版）：超长工程解决方案——意图原话核验、需求账本、写集与风险治理"
+    );
+    assert_eq!(
+        m["interface"]["longDescription"],
+        base_m["interface"]["longDescription"]
+    );
+    assert!(
+        m["interface"]["longDescription"]
+            .as_str()
+            .unwrap()
+            .starts_with("灯塔协议 3.0（Rust 原生版）：超长工程解决方案（不只是自动换窗）：")
+    );
+    assert!(
+        m["interface"]["longDescription"]
+            .as_str()
+            .unwrap()
+            .contains("2 个可执行文件、默认 17 个 MCP 工具、11 个钩子通道")
+    );
     assert_eq!(
         m["interface"]["developerName"],
         base_m["interface"]["developerName"]
@@ -423,7 +444,7 @@ fn l11a_pkg04_example_process_cli_and_errors() {
     assert_eq!(v["audit_fail"], 0);
     assert_eq!(v["files_count"], 10);
     assert!(v["system_md_bytes"].as_u64().unwrap() < 32768);
-    assert_eq!(v["added_section_lines"], 47);
+    assert_eq!(v["added_section_lines"], 51);
     let files_arr = v["files"].as_array().unwrap();
     assert_eq!(files_arr.len(), 10);
     for f in files_arr {

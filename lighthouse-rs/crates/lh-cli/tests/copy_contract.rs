@@ -330,7 +330,7 @@ fn copy_contract_readme_skill_init_and_template_contracts() {
 
     let readme_first_line = readme.lines().next().expect("README non-empty");
     assert_eq!(
-        readme_first_line, "# Lighthouse 协议（灯塔协议）3.0 · 插件包说明",
+        readme_first_line, "# Lighthouse 协议（灯塔协议）3.0 · 超长工程解决方案",
         "README first line must be exact 3.0 package title"
     );
     assert!(
