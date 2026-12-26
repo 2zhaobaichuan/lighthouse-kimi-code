@@ -10,7 +10,7 @@ lighthouse-tool — 灯塔协议原生命令行
   lighthouse-tool init [--goal <id>]                           按需补建当前目标档案（嵌入模板，从不覆盖）
   lighthouse-tool diagnose [--json]                            只读环境诊断
   lighthouse-tool audit-no-node <plugin-root> [--json]         七项否决式无 Node 审计
-  lighthouse-tool audit-intent-purity <crate-path> [--json]    意图纯净红线审计
+  lighthouse-tool audit-intent-purity <crate-path> [--json]    意图纯净红线审计（<crate-path> 传纯逻辑 crate，如 lighthouse-rs/crates/lh-intent；其它 crate 含非纯逻辑导出前缀会按设计非 0）
   lighthouse-tool deploy --from <artifact-dir> --backup-to <dir> [--target <plugin-dir>] [--json]
   lighthouse-tool rollback --from <backup-dir> [--target <plugin-dir>] [--export-dir <dir>] [--json]
 ";
