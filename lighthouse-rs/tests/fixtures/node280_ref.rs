@@ -55,8 +55,8 @@ pub const NODE280_FILES: [(&str, u64, &str); 12] = [
     ),
     (
         "kimi.plugin.json",
-        4610,
-        "62fcfedbec46eafaa9e9f8e2185ed1d95fb08503f473fd5db5c6facd2ebe2f72",
+        3263,
+        "3ca4be6d76618769a5db74a42ff64bc0bbc8fc36e40b4c6a4a23c3b90254b9cc",
     ),
     (
         "skills/lighthouse-protocol/SKILL.md",
@@ -65,7 +65,7 @@ pub const NODE280_FILES: [(&str, u64, &str); 12] = [
     ),
 ];
 
-pub const NODE280_TOTAL_BYTES: u64 = 425043;
+pub const NODE280_TOTAL_BYTES: u64 = 423696;
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
