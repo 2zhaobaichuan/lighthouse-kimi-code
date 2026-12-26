@@ -19,7 +19,9 @@ use crate::caller::{
 use crate::error::{Error, Result};
 use crate::lock::{UpdateOptions, update_state_try};
 use crate::paths::Paths;
-use crate::quote_verify::{EXCLUDED_USER_TEXT_PREFIXES, extract_real_user_text};
+use crate::quote_verify::{
+    EXCLUDED_USER_TEXT_PREFIXES, extract_real_user_text, origin_is_lighthouse_guard,
+};
 use crate::state::{State, load_state};
 use crate::state_v4::sha256_hex;
 use crate::subagents::list_agent_wires;
@@ -87,6 +89,7 @@ pub fn extract_requirement_user_text(ev: &Value) -> Option<String> {
     }?;
     let t = raw.trim();
     if t.is_empty()
+        || origin_is_lighthouse_guard(ev)
         || EXCLUDED_USER_TEXT_PREFIXES.iter().any(|p| t.starts_with(p))
         || t.starts_with("<skill-loaded")
         || t.starts_with("<kimi-skill-loaded")
