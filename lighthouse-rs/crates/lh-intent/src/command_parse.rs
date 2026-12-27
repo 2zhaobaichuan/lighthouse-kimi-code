@@ -679,12 +679,738 @@ fn push_ansi_escape(cur: &mut String, chars: &mut std::iter::Peekable<std::str::
 /// split segments; normalizes each segment's leading env/wrapper/grouping tokens via
 /// `normalize_command_argv_with_flags` so `argv[0]` is the effective command word and each segment
 /// carries its `(argv, wrapper_dir_changed)` pair.
+/// Bash double-quote backslash rule: `\` is special only before `$`, `` ` ``, `"`, `\`, or newline
+/// (line continuation); before any other character the backslash is kept literally.
+fn push_double_escape(cur: &mut String, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.peek().copied() {
+        Some('\n') => {
+            chars.next();
+        }
+        Some('\r') => {
+            chars.next();
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            } else {
+                cur.push('\\');
+                cur.push('\r');
+            }
+        }
+        Some(c) => {
+            chars.next();
+            if matches!(c, '$' | '`' | '"' | '\\') {
+                cur.push(c);
+            } else {
+                cur.push('\\');
+                cur.push(c);
+            }
+        }
+        None => cur.push('\\'),
+    }
+}
+
+fn push_unquoted_escape(
+    cur: &mut String,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    started: &mut bool,
+) {
+    let mut look = chars.clone();
+    match look.next() {
+        Some('\n') => {
+            chars.next();
+        }
+        Some('\r') => {
+            if look.peek() == Some(&'\n') {
+                chars.next();
+                chars.next();
+            } else if let Some(next) = chars.next() {
+                cur.push(next);
+                *started = true;
+            }
+        }
+        Some(next) => {
+            chars.next();
+            cur.push(next);
+            *started = true;
+        }
+        None => {}
+    }
+}
+
+/// Conservative source-level predicate: only simple single commands already in Bash's canonical
+/// one-space form (no control operators, nested expansions, or non-canonical spacing). Inside `$(…)`
+/// Bash computes the heredoc delimiter via AST reconstruction; for these inputs that reconstruction
+/// is the identity (`$(` + inner + `)`), whereas anything outside this subset can be re-spaced by
+/// Bash and therefore must fail closed (`None`) instead of guessing a delimiter that swallows tail commands.
+fn is_canonical_simple_cmd_inner(s: &str) -> bool {
+    if s.is_empty() || s.starts_with(' ') || s.ends_with(' ') {
+        return false;
+    }
+    let cs: Vec<char> = s.chars().collect();
+    let n = cs.len();
+    let mut i = 0usize;
+    let mut word_idx = 0usize;
+    let mut first_word = String::new();
+    while i < n {
+        let mut started = false;
+        while i < n && cs[i] != ' ' {
+            let ch = cs[i];
+            if ch == '\\' {
+                if i + 1 >= n || matches!(cs[i + 1], '\n' | '\r') {
+                    return false;
+                }
+                if word_idx == 0 {
+                    first_word.push('\\');
+                    first_word.push(cs[i + 1]);
+                }
+                i += 2;
+                started = true;
+            } else if ch == '\'' {
+                if word_idx == 0 {
+                    first_word.push('\'');
+                }
+                i += 1;
+                loop {
+                    if i >= n || cs[i] == '\n' || cs[i] == '\r' {
+                        return false;
+                    }
+                    if cs[i] == '\'' {
+                        if word_idx == 0 {
+                            first_word.push('\'');
+                        }
+                        i += 1;
+                        break;
+                    }
+                    if cs[i] == '\0' {
+                        return false;
+                    }
+                    if word_idx == 0 {
+                        first_word.push(cs[i]);
+                    }
+                    i += 1;
+                }
+                started = true;
+            } else if ch == '"' {
+                i += 1;
+                started = true;
+                if word_idx == 0 {
+                    first_word.push('"');
+                }
+                let mut closed = false;
+                while i < n {
+                    let c = cs[i];
+                    if c == '"' {
+                        if word_idx == 0 {
+                            first_word.push('"');
+                        }
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                    if c == '\\' {
+                        if i + 1 >= n || !matches!(cs[i + 1], '$' | '`' | '"' | '\\') {
+                            return false;
+                        }
+                        if word_idx == 0 {
+                            first_word.push('\\');
+                            first_word.push(cs[i + 1]);
+                        }
+                        i += 2;
+                    } else if c == '$' || c == '`' || c == '\n' || c == '\r' || c == '\0' {
+                        return false;
+                    } else {
+                        if word_idx == 0 {
+                            first_word.push(c);
+                        }
+                        i += 1;
+                    }
+                }
+                if !closed {
+                    return false;
+                }
+            } else {
+                if ch.is_whitespace()
+                    || ch == '\0'
+                    || matches!(
+                        ch,
+                        '(' | ')' | '{' | '}' | ';' | '&' | '|' | '<' | '>' | '$' | '`'
+                    )
+                {
+                    return false;
+                }
+                if word_idx == 0 {
+                    first_word.push(ch);
+                }
+                i += 1;
+                started = true;
+            }
+        }
+        if !started {
+            return false;
+        }
+        word_idx += 1;
+        if i < n {
+            i += 1;
+        }
+    }
+    const RESERVED: &[&str] = &[
+        "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac",
+        "in", "select", "function", "time", "coproc", "{", "}", "!", "[[", "]]",
+    ];
+    !RESERVED.contains(&first_word.as_str())
+}
+
+fn consume_group_escape(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+) -> bool {
+    chars.next();
+    match chars.next() {
+        Some('\n') => true,
+        Some('\r') => {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+                true
+            } else {
+                out.push('\\');
+                out.push('\r');
+                true
+            }
+        }
+        Some(c) => {
+            out.push('\\');
+            out.push(c);
+            true
+        }
+        None => false,
+    }
+}
+
+fn consume_single_quote_in_group(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+) -> bool {
+    chars.next();
+    out.push('\'');
+    for c in chars.by_ref() {
+        out.push(c);
+        if c == '\'' {
+            return true;
+        }
+        if c == '\n' || c == '\r' {
+            return false;
+        }
+    }
+    false
+}
+
+fn consume_backtick_body(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+    depth: usize,
+) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    while let Some(&c) = chars.peek() {
+        match c {
+            '\n' | '\r' => return false,
+            '`' => {
+                chars.next();
+                out.push('`');
+                return true;
+            }
+            '\\' => {
+                if !consume_group_escape(chars, out) {
+                    return false;
+                }
+            }
+            _ => {
+                chars.next();
+                out.push(c);
+            }
+        }
+    }
+    false
+}
+
+fn consume_double_quote_in_group(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+    depth: usize,
+) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    chars.next();
+    out.push('"');
+    while let Some(&c) = chars.peek() {
+        match c {
+            '\n' | '\r' => return false,
+            '"' => {
+                chars.next();
+                out.push('"');
+                return true;
+            }
+            '\\' => {
+                if !consume_group_escape(chars, out) {
+                    return false;
+                }
+            }
+            '$' => {
+                let mut look = chars.clone();
+                look.next();
+                match look.peek().copied() {
+                    Some('(') => {
+                        chars.next();
+                        out.push('$');
+                        if !consume_paren_group_body(chars, out, depth + 1) {
+                            return false;
+                        }
+                    }
+                    Some('{') => {
+                        chars.next();
+                        out.push('$');
+                        if !consume_brace_group_body(chars, out, depth + 1) {
+                            return false;
+                        }
+                    }
+                    _ => {
+                        chars.next();
+                        out.push('$');
+                    }
+                }
+            }
+            '`' => {
+                chars.next();
+                out.push('`');
+                if !consume_backtick_body(chars, out, depth + 1) {
+                    return false;
+                }
+            }
+            _ => {
+                chars.next();
+                out.push(c);
+            }
+        }
+    }
+    false
+}
+
+fn consume_paren_group_body(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+    depth: usize,
+) -> bool {
+    if depth > 16 || chars.peek() != Some(&'(') {
+        return false;
+    }
+    chars.next();
+    out.push('(');
+    let mut open_parens = 1usize;
+    while let Some(&c) = chars.peek() {
+        match c {
+            '\n' | '\r' => return false,
+            '\\' => {
+                if !consume_group_escape(chars, out) {
+                    return false;
+                }
+            }
+            '\'' => {
+                if !consume_single_quote_in_group(chars, out) {
+                    return false;
+                }
+            }
+            '"' => {
+                if !consume_double_quote_in_group(chars, out, depth + 1) {
+                    return false;
+                }
+            }
+            '`' => {
+                chars.next();
+                out.push('`');
+                if !consume_backtick_body(chars, out, depth + 1) {
+                    return false;
+                }
+            }
+            '$' => {
+                let mut look = chars.clone();
+                look.next();
+                match look.peek().copied() {
+                    Some('(') => {
+                        chars.next();
+                        out.push('$');
+                        if !consume_paren_group_body(chars, out, depth + 1) {
+                            return false;
+                        }
+                    }
+                    Some('{') => {
+                        chars.next();
+                        out.push('$');
+                        if !consume_brace_group_body(chars, out, depth + 1) {
+                            return false;
+                        }
+                    }
+                    _ => {
+                        chars.next();
+                        out.push('$');
+                    }
+                }
+            }
+            '(' => {
+                chars.next();
+                out.push('(');
+                open_parens += 1;
+            }
+            ')' => {
+                chars.next();
+                out.push(')');
+                open_parens -= 1;
+                if open_parens == 0 {
+                    return true;
+                }
+            }
+            _ => {
+                chars.next();
+                out.push(c);
+            }
+        }
+    }
+    false
+}
+
+fn consume_brace_group_body(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+    depth: usize,
+) -> bool {
+    if depth > 16 || chars.peek() != Some(&'{') {
+        return false;
+    }
+    chars.next();
+    out.push('{');
+    let mut open_braces = 1usize;
+    while let Some(&c) = chars.peek() {
+        match c {
+            '\n' | '\r' => return false,
+            '\\' => {
+                if !consume_group_escape(chars, out) {
+                    return false;
+                }
+            }
+            '\'' => {
+                if !consume_single_quote_in_group(chars, out) {
+                    return false;
+                }
+            }
+            '"' => {
+                if !consume_double_quote_in_group(chars, out, depth + 1) {
+                    return false;
+                }
+            }
+            '`' => {
+                chars.next();
+                out.push('`');
+                if !consume_backtick_body(chars, out, depth + 1) {
+                    return false;
+                }
+            }
+            '$' => {
+                let mut look = chars.clone();
+                look.next();
+                match look.peek().copied() {
+                    Some('(') => {
+                        chars.next();
+                        out.push('$');
+                        if !consume_paren_group_body(chars, out, depth + 1) {
+                            return false;
+                        }
+                    }
+                    Some('{') => {
+                        chars.next();
+                        out.push('$');
+                        if !consume_brace_group_body(chars, out, depth + 1) {
+                            return false;
+                        }
+                    }
+                    _ => {
+                        chars.next();
+                        out.push('$');
+                    }
+                }
+            }
+            '{' => {
+                chars.next();
+                out.push('{');
+                open_braces += 1;
+            }
+            '}' => {
+                chars.next();
+                out.push('}');
+                open_braces -= 1;
+                if open_braces == 0 {
+                    return true;
+                }
+            }
+            _ => {
+                chars.next();
+                out.push(c);
+            }
+        }
+    }
+    false
+}
+
+/// Reads a heredoc delimiter word with full shell quote removal using the exact same `QuoteMode`
+/// machine and escape decoders as the main tokenizer (`'…'`, `"…"`, `$'…'`, `$"…"`, `\x` and
+/// concatenated segments, NUL-terminated ANSI-C word semantics). Unexpanded `$(…)`/`${…}`/backtick
+/// groups in a Bash heredoc delimiter word are consumed as balanced literal word text (Bash does not
+/// expand them in delimiters). Returns `None` without leaving a partial word when the delimiter
+/// cannot be parsed unambiguously into a single-line word; callers then leave `pending_heredocs`
+/// empty so command scanning continues fail-closed instead of swallowing real trailing commands.
+fn read_heredoc_delim(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
+    let (result, mode) = read_heredoc_delim_inner(chars);
+    if result.is_none() && mode == QuoteMode::Double {
+        while let Some(&c) = chars.peek() {
+            if c == '\n' || c == '\r' {
+                break;
+            }
+            chars.next();
+            if c == '"' {
+                break;
+            }
+            if c == '\\' {
+                match chars.peek() {
+                    Some('\n') | None => break,
+                    Some(_) => {
+                        chars.next();
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+fn read_heredoc_delim_inner(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> (Option<String>, QuoteMode) {
+    let mut out = String::new();
+    let mut mode = QuoteMode::None;
+    let mut started = false;
+    while let Some(&ch) = chars.peek() {
+        match mode {
+            QuoteMode::Single => {
+                if ch == '\n' || ch == '\r' {
+                    return (None, mode);
+                }
+                chars.next();
+                if ch == '\'' {
+                    mode = QuoteMode::None;
+                } else {
+                    out.push(ch);
+                }
+            }
+            QuoteMode::Double => {
+                if ch == '\n' || ch == '\r' {
+                    return (None, mode);
+                }
+                if ch == '\\' {
+                    chars.next();
+                    push_double_escape(&mut out, chars);
+                    continue;
+                }
+                if ch == '$' {
+                    let mut look = chars.clone();
+                    look.next();
+                    match look.peek().copied() {
+                        Some('(') => {
+                            chars.next();
+                            out.push('$');
+                            let paren_start = out.len();
+                            if !consume_paren_group_body(chars, &mut out, 1) {
+                                return (None, mode);
+                            }
+                            let raw_paren = &out[paren_start..];
+                            let inner = raw_paren
+                                .strip_prefix('(')
+                                .and_then(|s| s.strip_suffix(')'))
+                                .unwrap_or("");
+                            if !is_canonical_simple_cmd_inner(inner) {
+                                return (None, mode);
+                            }
+                            continue;
+                        }
+                        Some('{') => return (None, mode),
+                        _ => {
+                            chars.next();
+                            out.push('$');
+                            continue;
+                        }
+                    }
+                }
+                if ch == '`' {
+                    return (None, mode);
+                }
+                chars.next();
+                if ch == '"' {
+                    mode = QuoteMode::None;
+                } else {
+                    out.push(ch);
+                }
+            }
+            QuoteMode::AnsiC => {
+                if ch == '\n' || ch == '\r' {
+                    return (None, mode);
+                }
+                chars.next();
+                match ch {
+                    '\'' => mode = QuoteMode::None,
+                    '\\' => push_ansi_escape(&mut out, chars),
+                    _ => out.push(ch),
+                }
+            }
+            QuoteMode::None => {
+                if ch.is_whitespace() || matches!(ch, '<' | '>' | '|' | '&' | ';' | '(' | ')') {
+                    break;
+                }
+                if ch == '#' && !started {
+                    return (None, mode);
+                }
+                let mut look = chars.clone();
+                look.next();
+                let group_kind = match ch {
+                    '$' => match look.peek().copied() {
+                        Some('(') => {
+                            look.next();
+                            if look.peek() == Some(&'(') {
+                                Some(4u8)
+                            } else {
+                                Some(1u8)
+                            }
+                        }
+                        Some('{') => Some(2u8),
+                        _ => None,
+                    },
+                    '`' => Some(3u8),
+                    _ => None,
+                };
+                if let Some(kind) = group_kind {
+                    let slice_start = out.len();
+                    chars.next();
+                    out.push(ch);
+                    let ok = match kind {
+                        2 => consume_brace_group_body(chars, &mut out, 1),
+                        3 => consume_backtick_body(chars, &mut out, 1),
+                        _ => consume_paren_group_body(chars, &mut out, 1),
+                    };
+                    if !ok {
+                        return (None, mode);
+                    }
+                    let raw_group = &out[slice_start..];
+                    let raw_exact = match kind {
+                        1 => raw_group
+                            .strip_prefix("$(")
+                            .and_then(|s| s.strip_suffix(')'))
+                            .map(is_canonical_simple_cmd_inner)
+                            .unwrap_or(false),
+                        4 => !raw_group[1..].contains("$("),
+                        _ => !raw_group.contains("$("),
+                    };
+                    if !raw_exact {
+                        return (None, mode);
+                    }
+                    started = true;
+                    continue;
+                }
+                chars.next();
+                match ch {
+                    '\\' => push_unquoted_escape(&mut out, chars, &mut started),
+                    '\'' => {
+                        mode = QuoteMode::Single;
+                        started = true;
+                    }
+                    '"' => {
+                        mode = QuoteMode::Double;
+                        started = true;
+                    }
+                    '$' => match chars.peek().copied() {
+                        Some('\'') => {
+                            chars.next();
+                            mode = QuoteMode::AnsiC;
+                            started = true;
+                        }
+                        Some('"') => {
+                            chars.next();
+                            mode = QuoteMode::Double;
+                            started = true;
+                        }
+                        _ => {
+                            out.push('$');
+                            started = true;
+                        }
+                    },
+                    _ => {
+                        out.push(ch);
+                        started = true;
+                    }
+                }
+            }
+        }
+    }
+    if mode != QuoteMode::None || !started {
+        return (None, mode);
+    }
+    if let Some(nul) = out.find('\0') {
+        out.truncate(nul);
+    }
+    if out.contains('\n') || out.contains('\r') {
+        return (None, mode);
+    }
+    (Some(out), mode)
+}
+
+fn skip_heredoc_bodies(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    pending: &mut Vec<(String, bool)>,
+) {
+    for (delim, strip_tabs) in pending.drain(..) {
+        loop {
+            let mut line = String::new();
+            let mut ended_nl = false;
+            while let Some(&c) = chars.peek() {
+                chars.next();
+                if c == '\n' {
+                    ended_nl = true;
+                    break;
+                }
+                if c == '\r' {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    ended_nl = true;
+                    break;
+                }
+                line.push(c);
+            }
+            let cand = if strip_tabs {
+                line.trim_start_matches('\t')
+            } else {
+                line.as_str()
+            };
+            if cand == delim || !ended_nl {
+                break;
+            }
+        }
+    }
+}
+
 fn tokenize_shell_segments_raw(command: &str) -> Vec<(Vec<ShellToken>, bool)> {
     let mut out: Vec<(Vec<ShellToken>, bool)> = Vec::new();
     let mut seg: Vec<ShellToken> = Vec::new();
     let mut cur = String::new();
     let mut started = false;
     let mut mode = QuoteMode::None;
+    let mut pending_heredocs: Vec<(String, bool)> = Vec::new();
     let mut chars = command.chars().peekable();
 
     'outer: while let Some(ch) = chars.next() {
@@ -698,27 +1424,7 @@ fn tokenize_shell_segments_raw(command: &str) -> Vec<(Vec<ShellToken>, bool)> {
             }
             QuoteMode::Double => match ch {
                 '"' => mode = QuoteMode::None,
-                '\\' => {
-                    let mut look = chars.clone();
-                    match look.next() {
-                        Some('\n') => {
-                            chars.next();
-                        }
-                        Some('\r') => {
-                            if look.peek() == Some(&'\n') {
-                                chars.next();
-                                chars.next();
-                            } else if let Some(next) = chars.next() {
-                                cur.push(next);
-                            }
-                        }
-                        Some(next) => {
-                            chars.next();
-                            cur.push(next);
-                        }
-                        None => {}
-                    }
-                }
+                '\\' => push_double_escape(&mut cur, &mut chars),
                 _ => cur.push(ch),
             },
             QuoteMode::AnsiC => {
@@ -731,29 +1437,7 @@ fn tokenize_shell_segments_raw(command: &str) -> Vec<(Vec<ShellToken>, bool)> {
                 }
             }
             QuoteMode::None => match ch {
-                '\\' => {
-                    let mut look = chars.clone();
-                    match look.next() {
-                        Some('\n') => {
-                            chars.next();
-                        }
-                        Some('\r') => {
-                            if look.peek() == Some(&'\n') {
-                                chars.next();
-                                chars.next();
-                            } else if let Some(next) = chars.next() {
-                                cur.push(next);
-                                started = true;
-                            }
-                        }
-                        Some(next) => {
-                            chars.next();
-                            cur.push(next);
-                            started = true;
-                        }
-                        None => {}
-                    }
-                }
+                '\\' => push_unquoted_escape(&mut cur, &mut chars, &mut started),
                 '$' => {
                     if chars.peek() == Some(&'\'') {
                         chars.next();
@@ -778,12 +1462,14 @@ fn tokenize_shell_segments_raw(command: &str) -> Vec<(Vec<ShellToken>, bool)> {
                 }
                 '\n' => {
                     flush_segment(&mut cur, &mut started, &mut seg, &mut out);
+                    skip_heredoc_bodies(&mut chars, &mut pending_heredocs);
                 }
                 '\r' => {
                     if chars.peek() == Some(&'\n') {
                         chars.next();
                     }
                     flush_segment(&mut cur, &mut started, &mut seg, &mut out);
+                    skip_heredoc_bodies(&mut chars, &mut pending_heredocs);
                 }
                 '#' if !started => {
                     while let Some(&nc) = chars.peek() {
@@ -792,13 +1478,6 @@ fn tokenize_shell_segments_raw(command: &str) -> Vec<(Vec<ShellToken>, bool)> {
                         }
                         chars.next();
                     }
-                    if chars.peek() == Some(&'\r') {
-                        chars.next();
-                    }
-                    if chars.peek() == Some(&'\n') {
-                        chars.next();
-                    }
-                    flush_segment(&mut cur, &mut started, &mut seg, &mut out);
                 }
                 '(' | ')' => {
                     flush_segment(&mut cur, &mut started, &mut seg, &mut out);
@@ -824,6 +1503,35 @@ fn tokenize_shell_segments_raw(command: &str) -> Vec<(Vec<ShellToken>, bool)> {
                 }
                 ';' => {
                     flush_segment(&mut cur, &mut started, &mut seg, &mut out);
+                }
+                '<' if chars.peek() == Some(&'<') => {
+                    chars.next();
+                    if chars.peek() == Some(&'<') {
+                        chars.next();
+                        cur.push_str("<<<");
+                        started = true;
+                    } else {
+                        let mut strip_tabs = false;
+                        if chars.peek() == Some(&'-') {
+                            chars.next();
+                            strip_tabs = true;
+                        }
+                        while matches!(chars.peek(), Some(' ') | Some('\t')) {
+                            chars.next();
+                        }
+                        match read_heredoc_delim(&mut chars) {
+                            Some(d) => {
+                                cur.push_str("<<");
+                                cur.push_str(&d);
+                                started = true;
+                                pending_heredocs.push((d, strip_tabs));
+                            }
+                            None => {
+                                cur.push_str("<<");
+                                started = true;
+                            }
+                        }
+                    }
                 }
                 '>' => {
                     if handle_redirect(&mut cur, &mut started, &mut seg, &mut chars) {
