@@ -100,6 +100,24 @@ pub struct AgentCall {
     pub background: bool,
     pub resume: Option<String>,
     pub result: Option<AgentCallResult>,
+    pub turn_id: Option<String>,
+    pub step: Option<i64>,
+    pub step_uuid: Option<String>,
+    pub subagent_type: Option<String>,
+    pub spawned_ids: Vec<String>,
+    pub spawned_name: Option<String>,
+    pub spawned_background: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunningSubagentUnit {
+    pub agent_id: String,
+    pub started_at: f64,
+    pub source: &'static str,
+    pub linked_call_foreground: bool,
+    pub turn_id: Option<String>,
+    pub step: Option<i64>,
+    pub step_uuid: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -654,6 +672,40 @@ fn declared_agent_ids(value: &Value) -> Vec<String> {
 }
 
 /// `readAgentCallProofs(sessionId)` (lib.mjs:711-745).
+fn opt_str(v: Option<&Value>) -> Option<String> {
+    match v {
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn call_linked_ids(call: &AgentCall) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for s in &call.spawned_ids {
+        if !s.is_empty() && !ids.contains(s) {
+            ids.push(s.clone());
+        }
+    }
+    if let Some(r) = call.resume.as_ref().filter(|s| !s.is_empty())
+        && !ids.contains(r)
+    {
+        ids.push(r.clone());
+    }
+    if let Some(res) = &call.result {
+        for s in &res.agent_ids {
+            if !s.is_empty() && !ids.contains(s) {
+                ids.push(s.clone());
+            }
+        }
+    }
+    ids
+}
+
+fn call_is_background(call: &AgentCall) -> bool {
+    call.spawned_background.unwrap_or(call.background)
+}
+
 pub fn read_agent_call_proofs(paths: &Paths, session_id: &str) -> CallProofs {
     let wires = list_agent_wires(paths, session_id);
     let Some(main) = wires.iter().find(|a| a.agent_id == MAIN_AGENT_ID) else {
@@ -668,10 +720,18 @@ pub fn read_agent_call_proofs(paths: &Paths, session_id: &str) -> CallProofs {
     } else {
         tail_text
     };
+    struct SpawnRec {
+        parent_call: String,
+        sub_id: String,
+        name: Option<String>,
+        bg: Option<bool>,
+        order: usize,
+    }
     let mut complete = true;
     let mut calls: Vec<AgentCall> = Vec::new();
+    let mut spawns: Vec<SpawnRec> = Vec::new();
     for line in text.split('\n') {
-        if line.is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
         let record: Value = match serde_json::from_str(line) {
@@ -681,6 +741,37 @@ pub fn read_agent_call_proofs(paths: &Paths, session_id: &str) -> CallProofs {
                 continue;
             }
         };
+        let top_type = record.get("type").and_then(Value::as_str).unwrap_or("");
+        if top_type == "subagent.spawned" {
+            let sub_id = opt_str(
+                record
+                    .get("subagentId")
+                    .or_else(|| record.get("subagent_id")),
+            );
+            let parent = opt_str(
+                record
+                    .get("parentToolCallId")
+                    .or_else(|| record.get("parent_tool_call_id")),
+            );
+            if let (Some(sub_id), Some(parent_call)) = (sub_id, parent) {
+                let bg = record
+                    .get("runInBackground")
+                    .or_else(|| record.get("run_in_background"))
+                    .and_then(Value::as_bool);
+                spawns.push(SpawnRec {
+                    parent_call,
+                    sub_id,
+                    name: opt_str(
+                        record
+                            .get("subagentName")
+                            .or_else(|| record.get("subagent_name")),
+                    ),
+                    bg,
+                    order: spawns.len(),
+                });
+            }
+            continue;
+        }
         let event = match record.get("event") {
             Some(v) if v.is_object() => v.clone(),
             _ => Value::Object(Map::new()),
@@ -704,18 +795,37 @@ pub fn read_agent_call_proofs(paths: &Paths, session_id: &str) -> CallProofs {
                 Some(v) if v.is_object() => v.clone(),
                 _ => Value::Object(Map::new()),
             };
+            let step = event.get("step").and_then(Value::as_f64).map(|n| n as i64);
             let call = AgentCall {
                 id: call_id.clone(),
                 time: lifecycle_record_time(&record),
-                background: args.get("run_in_background") == Some(&Value::Bool(true)),
+                background: args.get("run_in_background") == Some(&Value::Bool(true))
+                    || args.get("runInBackground") == Some(&Value::Bool(true)),
                 resume: args
                     .get("resume")
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 result: None,
+                turn_id: opt_str(event.get("turnId").or_else(|| record.get("turnId"))),
+                step,
+                step_uuid: opt_str(event.get("stepUuid")),
+                subagent_type: opt_str(
+                    args.get("subagent_type")
+                        .or_else(|| args.get("subagentType")),
+                ),
+                spawned_ids: Vec::new(),
+                spawned_name: None,
+                spawned_background: None,
             };
             match existing {
-                Some(idx) => calls[idx] = call,
+                Some(idx) => {
+                    let prev_res = calls[idx].result.clone();
+                    let mut merged = call;
+                    if prev_res.is_some() {
+                        merged.result = prev_res;
+                    }
+                    calls[idx] = merged;
+                }
                 None => calls.push(call),
             }
         } else if event_type == "tool.result"
@@ -732,6 +842,22 @@ pub fn read_agent_call_proofs(paths: &Paths, session_id: &str) -> CallProofs {
             });
         }
     }
+    for call in calls.iter_mut() {
+        let mut linked: Vec<&SpawnRec> =
+            spawns.iter().filter(|s| s.parent_call == call.id).collect();
+        linked.sort_by_key(|s| s.order);
+        for s in linked {
+            if !call.spawned_ids.contains(&s.sub_id) {
+                call.spawned_ids.push(s.sub_id.clone());
+            }
+            if call.spawned_name.is_none() {
+                call.spawned_name = s.name.clone();
+            }
+            if call.spawned_background.is_none() {
+                call.spawned_background = s.bg;
+            }
+        }
+    }
     CallProofs { complete, calls }
 }
 
@@ -742,24 +868,43 @@ fn agent_call_terminal_state(call: &AgentCall, agents: &[AgentLifecycle]) -> (bo
     }
     let mut terminal_at = 0.0f64;
     let mut pending = false;
+    let linked_ids = call_linked_ids(call);
     match &call.result {
         None => {
-            let resumed = call
-                .resume
-                .as_deref()
-                .and_then(|resume| agents.iter().find(|a| a.agent_id == resume));
-            match resumed {
-                Some(agent) if agent.last_terminal >= call.time => {
-                    terminal_at = agent.last_terminal;
+            if linked_ids.is_empty() {
+                pending = true;
+            } else {
+                let terms: Vec<Option<f64>> = linked_ids
+                    .iter()
+                    .map(|id| {
+                        agents.iter().find(|a| a.agent_id == *id).and_then(|a| {
+                            if a.state != LifecycleState::Running
+                                && a.last_terminal >= call.time
+                                && truthy_number(a.last_terminal)
+                            {
+                                Some(a.last_terminal)
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .collect();
+                if terms.iter().all(|t| t.is_some()) {
+                    terminal_at = terms.iter().filter_map(|t| *t).fold(0.0f64, f64::max);
+                } else {
+                    pending = true;
                 }
-                _ => pending = true,
             }
         }
         Some(result) if result.is_error => {
             terminal_at = result.time;
         }
-        Some(result) if call.background => {
-            let ids = &result.agent_ids;
+        Some(result) if call_is_background(call) => {
+            let ids = if linked_ids.is_empty() {
+                &result.agent_ids
+            } else {
+                &linked_ids
+            };
             let terminal_times: Vec<f64> = ids
                 .iter()
                 .map(|id| {
@@ -1045,8 +1190,55 @@ pub fn running_subagents_excluding_call(
     now: i64,
     exclude_call_id: Option<&str>,
 ) -> Vec<Marker> {
-    let mut out: Vec<Marker> = subagent_markers_all(sess);
+    build_running_units(paths, session_id, sess, now, exclude_call_id)
+        .into_iter()
+        .map(|u| Marker {
+            agent_id: u.agent_id,
+            started_at: u.started_at,
+            source: u.source,
+        })
+        .collect()
+}
+
+const MARKER_SLOT_MATCH_WINDOW_MS: f64 = 120_000.0;
+const MARKER_CALL_SKEW_MS: f64 = 30_000.0;
+
+fn build_running_units(
+    paths: &Paths,
+    session_id: &str,
+    sess: Option<&Session>,
+    now: i64,
+    exclude_call_id: Option<&str>,
+) -> Vec<RunningSubagentUnit> {
     let states = list_subagent_wire_states(paths, session_id);
+    let agents_lc: Vec<AgentLifecycle> = states.iter().map(|s| s.lifecycle.clone()).collect();
+    let main = read_agent_call_proofs(paths, session_id);
+
+    let is_terminal_for_call = |id: &str, call_time: f64| -> bool {
+        agents_lc.iter().any(|a| {
+            a.agent_id == id
+                && a.state != LifecycleState::Running
+                && a.last_terminal >= call_time
+                && truthy_number(a.last_terminal)
+        })
+    };
+    let labels_of = |call: &AgentCall| -> Vec<String> {
+        let mut ls: Vec<String> = Vec::new();
+        for s in [call.subagent_type.as_deref(), call.spawned_name.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if !s.is_empty() && !ls.iter().any(|x| x == s) {
+                ls.push(s.to_string());
+            }
+        }
+        ls
+    };
+
+    let mut unit_labels: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+
+    let mut wire_units: Vec<RunningSubagentUnit> = Vec::new();
     for s in &states {
         if (now as f64) - s.agent.mtime_ms > SUBAGENT_WIRE_ACTIVE_MS {
             continue;
@@ -1054,47 +1246,237 @@ pub fn running_subagents_excluding_call(
         if s.lifecycle.state == LifecycleState::Ended && !s.open_turn {
             continue;
         }
-        if out.iter().any(|m| m.agent_id == s.agent.agent_id) {
-            continue;
+        let call = main
+            .calls
+            .iter()
+            .filter(|c| call_linked_ids(c).contains(&s.agent.agent_id))
+            .max_by(|a, b| {
+                a.time
+                    .partial_cmp(&b.time)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        if let Some(c) = call {
+            unit_labels.insert(s.agent.agent_id.clone(), labels_of(c));
         }
-        out.push(Marker {
+        wire_units.push(RunningSubagentUnit {
             agent_id: s.agent.agent_id.clone(),
             started_at: s.agent.mtime_ms,
             source: "wire",
+            linked_call_foreground: call.map(|c| !call_is_background(c)).unwrap_or(false),
+            turn_id: call.and_then(|c| c.turn_id.clone()),
+            step: call.and_then(|c| c.step),
+            step_uuid: call.and_then(|c| c.step_uuid.clone()),
         });
     }
-    let agents: Vec<AgentLifecycle> = states.iter().map(|s| s.lifecycle.clone()).collect();
-    let main = read_agent_call_proofs(paths, session_id);
+
+    let mut call_units: Vec<RunningSubagentUnit> = Vec::new();
     for call in &main.calls {
-        if exclude_call_id.is_some_and(|ex| call.id == ex) {
-            continue;
-        }
-        let (pending, _terminal) = agent_call_terminal_state(call, &agents);
-        if !pending {
-            continue;
-        }
-        let agent_id = if let Some(resume) = call.resume.as_ref().filter(|s| !s.is_empty()) {
-            resume.clone()
-        } else if let Some(first) = call
-            .result
-            .as_ref()
-            .and_then(|r| r.agent_ids.first())
-            .filter(|s| !s.is_empty())
-        {
-            first.clone()
+        let is_excluded = exclude_call_id.is_some_and(|ex| call.id == ex);
+        let ids = call_linked_ids(call);
+        let live_ids: Vec<String> = ids
+            .iter()
+            .filter(|id| !is_terminal_for_call(id, call.time))
+            .cloned()
+            .collect();
+        let target_ids: Vec<String> = if is_excluded {
+            live_ids
         } else {
-            format!("call:{}", call.id)
+            let (pending, _t) = agent_call_terminal_state(call, &agents_lc);
+            if !pending {
+                continue;
+            }
+            if !live_ids.is_empty() {
+                live_ids
+            } else if ids.is_empty() {
+                vec![format!("call:{}", call.id)]
+            } else {
+                Vec::new()
+            }
         };
-        if out.iter().any(|m| m.agent_id == agent_id) {
+        for id in target_ids {
+            unit_labels
+                .entry(id.clone())
+                .or_insert_with(|| labels_of(call));
+            if call_units.iter().any(|u| u.agent_id == id)
+                || wire_units.iter().any(|u| u.agent_id == id)
+            {
+                continue;
+            }
+            call_units.push(RunningSubagentUnit {
+                agent_id: id,
+                started_at: call.time,
+                source: "pending_call",
+                linked_call_foreground: !call_is_background(call),
+                turn_id: call.turn_id.clone(),
+                step: call.step,
+                step_uuid: call.step_uuid.clone(),
+            });
+        }
+    }
+
+    let mut base_units: Vec<RunningSubagentUnit> = Vec::new();
+    for u in wire_units.into_iter().chain(call_units) {
+        if !base_units.iter().any(|x| x.agent_id == u.agent_id) {
+            base_units.push(u);
+        }
+    }
+
+    let mut out: Vec<RunningSubagentUnit> = Vec::new();
+    for m in subagent_markers_all(sess) {
+        if base_units.iter().any(|u| u.agent_id == m.agent_id)
+            || out.iter().any(|u| u.agent_id == m.agent_id)
+        {
             continue;
         }
-        out.push(Marker {
-            agent_id,
-            started_at: call.time,
-            source: "pending_call",
-        });
+        let count = sess
+            .and_then(|s| s.subagents.get(&m.agent_id))
+            .and_then(|v| v.get("count"))
+            .map(js_number)
+            .filter(|n| n.is_finite() && *n > 0.0)
+            .map(|n| n as usize)
+            .unwrap_or(1);
+        let label = m.agent_id.as_str();
+        let live_units_for_label = base_units
+            .iter()
+            .filter(|u| {
+                unit_labels
+                    .get(&u.agent_id)
+                    .map(|ls| ls.iter().any(|l| l == label))
+                    .unwrap_or(false)
+            })
+            .count();
+        let mut settled_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut settled_placeholder_calls: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        for c in &main.calls {
+            let matches_label = c.subagent_type.as_deref() == Some(label)
+                || c.spawned_name.as_deref() == Some(label);
+            if !matches_label {
+                continue;
+            }
+            if !(m.started_at.is_finite()
+                && m.started_at > 0.0
+                && c.time + MARKER_SLOT_MATCH_WINDOW_MS >= m.started_at
+                && c.time <= m.started_at + MARKER_CALL_SKEW_MS)
+            {
+                continue;
+            }
+            let linked = call_linked_ids(c);
+            if linked.is_empty() {
+                let is_excluded = exclude_call_id.is_some_and(|ex| ex == c.id);
+                let (pending, _t) = agent_call_terminal_state(c, &agents_lc);
+                let placeholder_id = format!("call:{}", c.id);
+                let placeholder_live = !is_excluded
+                    && pending
+                    && base_units.iter().any(|u| {
+                        u.agent_id == placeholder_id
+                            && unit_labels
+                                .get(&u.agent_id)
+                                .map(|ls| ls.iter().any(|l| l == label))
+                                .unwrap_or(false)
+                    });
+                if !placeholder_live {
+                    settled_placeholder_calls.insert(c.id.clone());
+                }
+                continue;
+            }
+            for id in &linked {
+                if is_terminal_for_call(id, c.time) {
+                    settled_ids.insert(id.clone());
+                }
+            }
+        }
+        let settled_slots = settled_ids.len() + settled_placeholder_calls.len();
+        let accounted = (live_units_for_label + settled_slots).min(count);
+        let residual = count - accounted;
+        for k in 0..residual {
+            let marker_id = if k == 0 {
+                m.agent_id.clone()
+            } else {
+                format!("{label}#marker-{k}")
+            };
+            if base_units.iter().any(|u| u.agent_id == marker_id)
+                || out.iter().any(|u| u.agent_id == marker_id)
+            {
+                continue;
+            }
+            out.push(RunningSubagentUnit {
+                agent_id: marker_id,
+                started_at: m.started_at,
+                source: "marker",
+                linked_call_foreground: false,
+                turn_id: None,
+                step: None,
+                step_uuid: None,
+            });
+        }
+    }
+    for u in base_units {
+        if !out.iter().any(|x| x.agent_id == u.agent_id) {
+            out.push(u);
+        }
     }
     out
+}
+
+pub fn running_subagent_units_excluding_call(
+    paths: &Paths,
+    state: &mut State,
+    session_id: &str,
+    exclude_call_id: Option<&str>,
+) -> crate::error::Result<Vec<RunningSubagentUnit>> {
+    let now = now_ms();
+    crate::caller::reconcile_session_subagents(paths, state, session_id, now)?;
+    let sess = state.sessions.get(session_id);
+    Ok(build_running_units(
+        paths,
+        session_id,
+        sess,
+        now,
+        exclude_call_id,
+    ))
+}
+
+pub fn find_main_tool_call_position(
+    paths: &Paths,
+    session_id: &str,
+    tool_call_id: &str,
+) -> Option<(Option<String>, Option<i64>, Option<String>)> {
+    if tool_call_id.is_empty() {
+        return None;
+    }
+    let wires = list_agent_wires(paths, session_id);
+    let main = wires.iter().find(|a| a.agent_id == MAIN_AGENT_ID)?;
+    let (tail_text, truncated) = read_tail(&main.wire, 16 * 1024 * 1024);
+    let text = if truncated {
+        read_range(&main.wire, 0, main.size)
+    } else {
+        tail_text
+    };
+    for line in text.lines().rev() {
+        if !line.contains(tool_call_id) {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(ev) = record.get("event").filter(|v| v.is_object()) else {
+            continue;
+        };
+        if ev.get("type").and_then(Value::as_str) != Some("tool.call") {
+            continue;
+        }
+        if ev.get("toolCallId").and_then(Value::as_str) != Some(tool_call_id) {
+            continue;
+        }
+        let step = ev.get("step").and_then(Value::as_f64).map(|n| n as i64);
+        return Some((
+            opt_str(ev.get("turnId").or_else(|| record.get("turnId"))),
+            step,
+            opt_str(ev.get("stepUuid")),
+        ));
+    }
+    None
 }
 
 /// Helper matching Node's `(wantedId || '').toString().trim()` for an optional property value.
