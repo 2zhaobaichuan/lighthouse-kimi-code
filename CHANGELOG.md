@@ -17,10 +17,11 @@
 - **仓库工程化配套**：简体中文与英文双语 README 互链、`CONTRIBUTING.md`、`SECURITY.md`、Issue 表单与 PR 模板、Windows CI（`cargo fmt --check` → `cargo clippy -D warnings` → `cargo test` → `selftest`）。
 
 ### 规模契约（保持不变）
-- 默认 **17 个 MCP 工具**（按功能开关组合为 11/13/16）、**11 个 hook 通道**、3 个斜杠命令、`SYSTEM.md` 31,884 字节。
+- 默认 **17 个 MCP 工具**（按功能开关组合为 11/13/16）、**11 个 hook 通道**、3 个斜杠命令、`SYSTEM.md` 31,897 字节（仅白名单增补 `select_tools` 一项，仍低于 32,000 字节预算）。
 - 原生自检 `selftest` 为 **302 PASS**（账 A 274 PASS ＋ R 账 28 PASS）；交接文件签名头、技术插件标识 `name`/`version`/`mcpServers` 保持稳定。
 
 ### 修复
+- **反复提醒误报根因修复（R19，补丁版 `v3.0.1`）**：①宿主 `btw` 侧边追问（主代理忙时用户的只读分支问答，wire `variant:btw` 注入、`profile.bind` 为 `agent`）曾被按 `agents/` 目录扫描误当子代理，老板每次侧边追问都会让它「复活」并触发等待守卫 `/steer`、改写工具结果、跳过主会话 Stop 并拒绝交班；现以单一身份谓词统一供运行列表、终止对账回收与 L15 子代理计数使用（fork 子代理与 Swarm 成员仍正常识别）。②真实 wire v1.5 以 `turn.prompt` 开启回合而无 `turn.started`，旧生命周期读取漏掉它导致运行中子代理恒判 `Unknown`；现纳入 `turn.prompt` 起点（损坏 wire 含半截尾行仍 `parse_error` fail-closed 不变）。③前台 `Agent` 自身 PostToolUse 早于 `tool.result` 落盘，导致刚完成的 `Agent` 被当成 `call:tool_...` 运行中子代理自触发守卫；现守卫评估时排除本次刚完成的 `tool_call_id`（其他运行子代理仍正常拦截）。④纯加载工具定义的元工具 `select_tools` 加入等待白名单。⑤`Agent`/`AgentSwarm` 回执代理 ID 改为优先精确提取 `agent_id` 头字段与结构化字段，不再被报告正文提及的 `agent-N` 编号污染而卡永久 pending；`subagent_wait` 与 `boss_req` 的 `/steer` 增加对 L15 近发 `/steer` 的短窗口避让（12s/30s，走既有节流与退避重试，`updatedToolOutput` 与账本提醒不丢）。新增 11 项对抗集成测试。
 - **MCP stdin EOF 排空竞态（CI 间歇失败根因）**：旧版服务端在 stdin 关闭后仅等待 2 秒就强制退出进程。当客户端按标准一次性管道方式（如 `spawnSync`）发完请求立即关 stdin、而慢请求（如交班在多事务刷盘/多请求并发下超过 2 秒）尚未完成时，在途 worker 线程被中途终止：既导致响应丢失（进程退出码 0 但 stdout 无对应响应，客户端拿到 `no response`），又可能把交班状态留在未完成阶段或在持有 `state.lock` 时留下孤儿锁文件，使后续 15 秒陈旧窗口内的状态写入连续超时失败。现改为与原始 Node 服务端一致的语义：stdin EOF 后等待所有在途请求处理完毕、响应写完并刷新后再退出。
 - **`update_state` / `update_state_try` panic 泄锁**：原实现手工在闭包后释放 `state.lock`，若 `mutator` panic 展开则跳过释放。现引入私有 RAII 锁守卫，确保正常返回、`Err` 早退与 panic 展开路径均释放锁；15 秒陈旧锁 mtime 门槛与 3 秒默认锁超时合同保持不变。新增 4 个真实子进程与 panic 注入对抗测试。
 - **测试隐私占位清理**：测试用例中的个人用户名路径全部替换为 `C:/Users/tester/` 中性占位，测试断言语义不变。
