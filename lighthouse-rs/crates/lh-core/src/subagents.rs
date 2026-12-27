@@ -370,8 +370,8 @@ fn scan_agent_wire(agent: &AgentWire) -> WireScanOut {
                     o.get("kind").and_then(Value::as_str) == Some("system_trigger")
                         && o.get("name").and_then(Value::as_str) == Some("subagent")
                 };
-                if record.get("origin").map(&is_sub_origin).unwrap_or(false)
-                    || ev.get("origin").map(&is_sub_origin).unwrap_or(false)
+                if record.get("origin").map(is_sub_origin).unwrap_or(false)
+                    || ev.get("origin").map(is_sub_origin).unwrap_or(false)
                 {
                     facts.has_subagent_prompt = true;
                 }
