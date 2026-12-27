@@ -14,7 +14,7 @@ use lh_core::measure::{MeasureResult, measure_session};
 use lh_core::paths::Paths;
 use lh_core::state::{Session, SessionStatus};
 use lh_core::steer_common;
-use lh_core::subagents::{LifecycleState, list_agent_wires, read_agent_lifecycle};
+use lh_core::subagents::{LifecycleState, list_subagent_wire_states};
 use serde_json::{Value, json};
 
 use crate::l15_http::{L15Transport, LhCoreApiTransport, is_allowed_loopback_host};
@@ -128,17 +128,12 @@ pub fn l15_subagent_counts(
         .filter(|m| m.source == "pending_call")
         .count();
 
-    let wires = list_agent_wires(paths, session_id);
     let mut active_ttl_wire_count = 0usize;
-    for w in &wires {
-        if w.agent_id == "main" {
+    for s in list_subagent_wire_states(paths, session_id) {
+        if s.lifecycle.state == LifecycleState::Ended {
             continue;
         }
-        let lifecycle = read_agent_lifecycle(w);
-        if lifecycle.state == LifecycleState::Ended {
-            continue;
-        }
-        if (now_ms as f64) - w.mtime_ms <= SUBAGENT_TTL_MS as f64 {
+        if (now_ms as f64) - s.agent.mtime_ms <= SUBAGENT_TTL_MS as f64 {
             active_ttl_wire_count += 1;
         }
     }

@@ -289,6 +289,20 @@ pub fn run_boss_req_steer_with_transport(
         return BossReqSteerOutcome::PrecheckFailed;
     }
 
+    if steer_common::l15_steer_sent_recently(
+        paths,
+        session_id,
+        now_ms,
+        crate::gov_steer::L10_GOV_MIN_GAP_AFTER_L15_MS,
+    ) {
+        record_failed_attempt(&lock_path, &sidecar_path, now_ms);
+        log(
+            paths,
+            &format!("req_steer_skipped reason=l15_recent_steer sid={session_id}"),
+        );
+        return BossReqSteerOutcome::PrecheckFailed;
+    }
+
     let body = build_boss_req_steer_body(session_id, &text, &format!("{batch_hash}|{now_ms}"));
     match steer_common::post_steer(transport, session_id, &body, STEER_POST_TIMEOUT_MS) {
         SteerPostOutcome::SentOk => {

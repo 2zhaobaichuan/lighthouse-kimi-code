@@ -84,8 +84,10 @@ pub fn is_subagent_wait_whitelisted(tool_name: &str) -> bool {
         return is_lighthouse_srv && is_lighthouse_wait_tail(tail);
     }
     let compact: String = lower.chars().filter(|c| *c != '_').collect();
-    matches!(compact.as_str(), "tasklist" | "taskoutput" | "todolist")
-        || is_lighthouse_wait_tail(&lower)
+    matches!(
+        compact.as_str(),
+        "tasklist" | "taskoutput" | "todolist" | "selecttools"
+    ) || is_lighthouse_wait_tail(&lower)
 }
 
 fn payload_str<'a>(payload: &'a Value, keys: &[&str]) -> Option<&'a str> {
@@ -110,7 +112,7 @@ pub fn build_subagent_wait_guidance(tool_name: &str, subs: &[String]) -> String 
     let count = subs.len();
     let ids = subs.join("、");
     format!(
-        "【灯塔子代理等待保护 · 非用户输入】你（主会话）刚在 {count} 个后台子代理（{ids}）运行期间调用了非白名单工具 {tool_name}（本次由 PostToolUse 按 tool_call_id 精确匹配 main wire 确认调用者）。子代理尚未返回反馈；按老板规则主窗口必须停止继续干活。本工具已执行且本工具结果已返回（未谎称未执行、不截断原输出）。从现在起请立即停止调用任何非白名单工具：立即用一句简短进度说明结束本回合（子代理完成后宿主自动唤醒你），或调用白名单 TaskOutput 阻塞等待子代理结果。老板批准并行才可用专项授权 record_continuation_directive 豁免：传 action=\"grant\"、allow_subagent_parallel=true、session_id（本窗口ID）、goal_id（当前绑定目标ID）、source_quote（同一真实用户消息连续子串且含「子代理」或 subagent）及可选 minutes（默认60，1-1440），写入未过期 subagent_parallel_until 才生效（普通持续指令 grant 不豁免；撤销传 action=\"revoke\"、allow_subagent_parallel=true 与真原话）；老板也可在 config.json 设 subagent_parallel_approved=true 或临时设 subagent_wait_guard=false。如需暂停换窗提醒可用白名单 defer_handoff（主会话专属，子代理冒充仍拒）。白名单只含内置 TaskList/TaskOutput/TodoList 与灯塔自身 server（精确 lighthouse-assistant 或 plugin-lighthouse_lighthouse-assistant）的 get_context_status/get_monitor_state/defer_handoff/record_continuation_directive/record_scope_evidence（含 record_co_/record_sco_ 截断名），不含 TaskStop/Agent/request_window_switch/Write/Bash/Read/Grep。"
+        "【灯塔子代理等待保护 · 非用户输入】你（主会话）刚在 {count} 个后台子代理（{ids}）运行期间调用了非白名单工具 {tool_name}（本次由 PostToolUse 按 tool_call_id 精确匹配 main wire 确认调用者）。子代理尚未返回反馈；按老板规则主窗口必须停止继续干活。本工具已执行且本工具结果已返回（未谎称未执行、不截断原输出）。从现在起请立即停止调用任何非白名单工具：立即用一句简短进度说明结束本回合（子代理完成后宿主自动唤醒你），或调用白名单 TaskOutput 阻塞等待子代理结果。老板批准并行才可用专项授权 record_continuation_directive 豁免：传 action=\"grant\"、allow_subagent_parallel=true、session_id（本窗口ID）、goal_id（当前绑定目标ID）、source_quote（同一真实用户消息连续子串且含「子代理」或 subagent）及可选 minutes（默认60，1-1440），写入未过期 subagent_parallel_until 才生效（普通持续指令 grant 不豁免；撤销传 action=\"revoke\"、allow_subagent_parallel=true 与真原话）；老板也可在 config.json 设 subagent_parallel_approved=true 或临时设 subagent_wait_guard=false。如需暂停换窗提醒可用白名单 defer_handoff（主会话专属，子代理冒充仍拒）。白名单只含内置 TaskList/TaskOutput/TodoList/select_tools 与灯塔自身 server（精确 lighthouse-assistant 或 plugin-lighthouse_lighthouse-assistant）的 get_context_status/get_monitor_state/defer_handoff/record_continuation_directive/record_scope_evidence（含 record_co_/record_sco_ 截断名），不含 TaskStop/Agent/request_window_switch/Write/Bash/Read/Grep。"
     )
 }
 
@@ -265,6 +267,14 @@ pub fn run_wait_steer_with_transport(
         if effective_prev > 0
             && now_ms.saturating_sub(effective_prev) < SUBAGENT_WAIT_STEER_MIN_INTERVAL_MS
         {
+            return WaitSteerOutcome::SkippedThrottled;
+        }
+        if steer_common::l15_steer_sent_recently(
+            paths,
+            session_id,
+            now_ms,
+            SUBAGENT_WAIT_STEER_MIN_INTERVAL_MS,
+        ) {
             return WaitSteerOutcome::SkippedThrottled;
         }
         if write_sidecar_at(&sidecar_path, now_ms).is_err() {
@@ -540,7 +550,12 @@ pub fn post_tool_wait_intervention_with_transport(
     }
 
     let mut st = lh_core::load_state(paths)?;
-    let mut subs = lh_core::running_subagent_ids(paths, &mut st, session_id)?;
+    let mut subs = lh_core::running_subagent_ids_excluding_call(
+        paths,
+        &mut st,
+        session_id,
+        Some(tool_call_id),
+    )?;
     if subs.is_empty() {
         return Ok(None);
     }
