@@ -128,7 +128,7 @@ pub use caller::{
     hook_tool_matches_base, is_adopt_tool_name, is_continuation_tool_caller_name,
     is_defer_tool_name, is_switch_tool_name, is_tool_caller_name, provenance_view_for,
     reconcile_session_subagents, record_pending_caller_tool_call, running_subagent_ids,
-    select_main_provenance,
+    running_subagent_ids_excluding_call, select_main_provenance,
 };
 pub use capabilities::list_available_capabilities;
 pub use cli_launch::{
@@ -145,9 +145,10 @@ pub use relay_record::{
 };
 pub use subagents::{
     CALLER_PROOF_WINDOW_MS, LIVE_SESSION_MS, MAIN_AGENT_ID, SUBAGENT_WIRE_ACTIVE_MS,
-    inspect_subagent_termination, list_agent_wires, output_agent_ids, read_agent_call_proofs,
+    SubagentWireState, WireIdentityFacts, inspect_subagent_termination, is_subagent_identity,
+    list_agent_wires, list_subagent_wire_states, output_agent_ids, read_agent_call_proofs,
     read_agent_lifecycle, read_tail, reconcile_subagent_markers, running_subagents,
-    subagent_markers, subagent_markers_all,
+    running_subagents_excluding_call, subagent_markers, subagent_markers_all,
 };
 pub use tools::{
     SwitchRuntime, dispatch_tool, tool_adopt_handoff, tool_defer_handoff, tool_get_context_status,

@@ -17,8 +17,8 @@ use crate::log::log;
 use crate::paths::Paths;
 use crate::state::{Session, State, load_state};
 use crate::subagents::{
-    MAIN_AGENT_ID, list_agent_wires, read_tail, reconcile_subagent_markers, running_subagents,
-    subagent_markers_all,
+    MAIN_AGENT_ID, list_agent_wires, read_tail, reconcile_subagent_markers,
+    running_subagents_excluding_call, subagent_markers_all,
 };
 use crate::time_util::now_ms;
 
@@ -1532,13 +1532,24 @@ pub fn running_subagent_ids(
     state: &mut State,
     session_id: &str,
 ) -> Result<Vec<String>> {
+    running_subagent_ids_excluding_call(paths, state, session_id, None)
+}
+
+pub fn running_subagent_ids_excluding_call(
+    paths: &Paths,
+    state: &mut State,
+    session_id: &str,
+    exclude_call_id: Option<&str>,
+) -> Result<Vec<String>> {
     let now = now_ms();
     reconcile_session_subagents(paths, state, session_id, now)?;
     let sess = state.sessions.get(session_id);
-    Ok(running_subagents(paths, session_id, sess, now)
-        .into_iter()
-        .map(|marker| marker.agent_id)
-        .collect())
+    Ok(
+        running_subagents_excluding_call(paths, session_id, sess, now, exclude_call_id)
+            .into_iter()
+            .map(|marker| marker.agent_id)
+            .collect(),
+    )
 }
 
 fn assert_main_caller_inner(

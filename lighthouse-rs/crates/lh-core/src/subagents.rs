@@ -1,6 +1,8 @@
 //! Subagent isolation read side (lib.mjs:568-825): agent wires, caller-proof lookups,
 //! lifecycle parsing, termination inspection and marker reconciliation.
 
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -278,44 +280,105 @@ pub fn lifecycle_terminal_time(record: &Value) -> f64 {
     0.0
 }
 
-/// `readAgentLifecycle(agent)` (lib.mjs:670-692): scans the last 4 MB of an agent wire.
-pub fn read_agent_lifecycle(agent: &AgentWire) -> AgentLifecycle {
-    let (tail_text, truncated) = read_tail(&agent.wire, 4 * 1024 * 1024);
-    let mut lines: Vec<&str> = tail_text.split('\n').collect();
-    if truncated && !lines.is_empty() {
-        lines.remove(0);
-    }
+#[derive(Debug, Clone, Default)]
+pub struct WireIdentityFacts {
+    pub profile_name: Option<String>,
+    pub has_btw_marker: bool,
+    pub has_subagent_prompt: bool,
+}
+
+struct WireScanOut {
+    lifecycle: AgentLifecycle,
+    open_turn: bool,
+    facts: WireIdentityFacts,
+}
+
+/// Single streaming pass over an agent wire: computes lifecycle (`turn.prompt`/`turn.started` starts,
+/// any invalid JSON line including unterminated fragments sets `parse_error` fail-closed) and identity facts.
+fn scan_agent_wire(agent: &AgentWire) -> WireScanOut {
     let mut last_start = 0.0f64;
     let mut last_terminal = 0.0f64;
     let mut parse_error = false;
-    for line in lines {
-        if line.is_empty() {
-            continue;
-        }
-        let record: Value = match serde_json::from_str(line) {
-            Ok(v) => v,
-            Err(_) => {
-                parse_error = true;
+    let mut facts = WireIdentityFacts::default();
+    let empty_ev = Value::Object(Map::new());
+
+    if let Ok(file) = File::open(&agent.wire) {
+        let mut reader = BufReader::new(file);
+        let mut buf: Vec<u8> = Vec::with_capacity(8192);
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let has_nl = buf.last() == Some(&b'\n');
+            let mut slice: &[u8] = &buf;
+            if has_nl {
+                slice = &slice[..slice.len() - 1];
+                if slice.last() == Some(&b'\r') {
+                    slice = &slice[..slice.len() - 1];
+                }
+            }
+            if slice.iter().all(|b| b.is_ascii_whitespace()) {
                 continue;
             }
-        };
-        let event = match record.get("event") {
-            Some(v) if v.is_object() => v.clone(),
-            _ => Value::Object(Map::new()),
-        };
-        let event_type = first_truthy_string(&record, &event, "type");
-        let time = lifecycle_record_time(&record);
-        if (event_type == "agent.turn.started" || event_type == "turn.started")
-            && truthy_number(time)
-            && time > last_start
-        {
-            last_start = time;
-        }
-        let ended = lifecycle_terminal_time(&record);
-        if truthy_number(ended) && ended > last_terminal {
-            last_terminal = ended;
+            let record: Value = match serde_json::from_slice(slice) {
+                Ok(v) => v,
+                Err(_) => {
+                    parse_error = true;
+                    continue;
+                }
+            };
+            let ev = record
+                .get("event")
+                .filter(|v| v.is_object())
+                .unwrap_or(&empty_ev);
+            let event_type = first_truthy_string(&record, ev, "type");
+            let inner_type = ev.get("type").and_then(Value::as_str).unwrap_or("");
+            let top_type = record.get("type").and_then(Value::as_str).unwrap_or("");
+            let time = lifecycle_record_time(&record);
+            if (event_type == "agent.turn.started"
+                || event_type == "turn.started"
+                || inner_type == "turn.started"
+                || inner_type == "agent.turn.started"
+                || top_type == "turn.prompt")
+                && truthy_number(time)
+                && time > last_start
+            {
+                last_start = time;
+            }
+            let ended = lifecycle_terminal_time(&record);
+            if truthy_number(ended) && ended > last_terminal {
+                last_terminal = ended;
+            }
+            if facts.profile_name.is_none()
+                && top_type == "profile.bind"
+                && let Some(p) = record.get("profileName").and_then(Value::as_str)
+            {
+                facts.profile_name = Some(p.to_string());
+            }
+            if !facts.has_btw_marker
+                && top_type == "context.append_message"
+                && let Some(orig) = record.get("message").and_then(|m| m.get("origin"))
+                && orig.get("kind").and_then(Value::as_str) == Some("injection")
+                && orig.get("variant").and_then(Value::as_str) == Some("btw")
+            {
+                facts.has_btw_marker = true;
+            }
+            if !facts.has_subagent_prompt && top_type == "turn.prompt" {
+                let is_sub_origin = |o: &Value| {
+                    o.get("kind").and_then(Value::as_str) == Some("system_trigger")
+                        && o.get("name").and_then(Value::as_str) == Some("subagent")
+                };
+                if record.get("origin").map(&is_sub_origin).unwrap_or(false)
+                    || ev.get("origin").map(&is_sub_origin).unwrap_or(false)
+                {
+                    facts.has_subagent_prompt = true;
+                }
+            }
         }
     }
+
     let state = if parse_error {
         LifecycleState::Unknown
     } else if last_start > last_terminal {
@@ -325,16 +388,111 @@ pub fn read_agent_lifecycle(agent: &AgentWire) -> AgentLifecycle {
     } else {
         LifecycleState::Unknown
     };
-    AgentLifecycle {
-        agent_id: agent.agent_id.clone(),
-        wire: agent.wire.clone(),
-        mtime_ms: agent.mtime_ms,
-        size: agent.size,
-        last_start,
-        last_terminal,
-        state,
-        parse_error,
+    let open_turn = last_start > last_terminal;
+    WireScanOut {
+        lifecycle: AgentLifecycle {
+            agent_id: agent.agent_id.clone(),
+            wire: agent.wire.clone(),
+            mtime_ms: agent.mtime_ms,
+            size: agent.size,
+            last_start,
+            last_terminal,
+            state,
+            parse_error,
+        },
+        open_turn,
+        facts,
     }
+}
+
+/// `readAgentLifecycle(agent)` (lib.mjs:670-692): single-pass full wire scan (v1.5 `turn.prompt` aware).
+pub fn read_agent_lifecycle(agent: &AgentWire) -> AgentLifecycle {
+    scan_agent_wire(agent).lifecycle
+}
+
+fn flag_is_true(v: Option<&Value>) -> bool {
+    matches!(v, Some(Value::Bool(true))) || v.and_then(Value::as_str) == Some("true")
+}
+
+/// Host-aligned non-main agent classification (mirrors host `agentRole` plus `btw` wire evidence):
+/// `btw` side-channel labels/injections never count as subagents; fork-subagents and swarm members do.
+pub fn is_subagent_identity(
+    agent_id: &str,
+    host_meta: Option<&Value>,
+    facts: &WireIdentityFacts,
+) -> bool {
+    if agent_id.is_empty() || agent_id == MAIN_AGENT_ID {
+        return false;
+    }
+    let btw_label = flag_is_true(host_meta.and_then(|m| m.get("btw")))
+        || flag_is_true(
+            host_meta
+                .and_then(|m| m.get("labels"))
+                .and_then(|l| l.get("btw")),
+        );
+    if btw_label || facts.has_btw_marker {
+        return false;
+    }
+    if let Some(m) = host_meta.filter(|v| v.is_object()) {
+        let has_parent = m
+            .get("parentAgentId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+            || m.get("labels")
+                .and_then(|l| l.get("parentAgentId"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+        if m.get("type").and_then(Value::as_str) == Some("sub") || has_parent {
+            return true;
+        }
+        return facts.has_subagent_prompt;
+    }
+    if facts.has_subagent_prompt {
+        return true;
+    }
+    if facts.profile_name.as_deref() == Some("agent") {
+        return false;
+    }
+    true
+}
+
+fn read_host_agents_map(paths: &Paths, session_id: &str) -> Option<Map<String, Value>> {
+    let dir = find_session_dir(paths, session_id)?;
+    let text = std::fs::read_to_string(dir.join("state.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    v.get("agents").and_then(Value::as_object).cloned()
+}
+
+#[derive(Debug, Clone)]
+pub struct SubagentWireState {
+    pub agent: AgentWire,
+    pub lifecycle: AgentLifecycle,
+    pub open_turn: bool,
+}
+
+/// Real subagent wires (excluding `main` and host `btw` side-channel agents) with lifecycle/open-turn
+/// computed in a single scan each, shared by running/termination/L15 consumers.
+pub fn list_subagent_wire_states(paths: &Paths, session_id: &str) -> Vec<SubagentWireState> {
+    let host = read_host_agents_map(paths, session_id);
+    let mut out = Vec::new();
+    for agent in list_agent_wires(paths, session_id) {
+        if agent.agent_id == MAIN_AGENT_ID {
+            continue;
+        }
+        let scan = scan_agent_wire(&agent);
+        if is_subagent_identity(
+            &agent.agent_id,
+            host.as_ref().and_then(|m| m.get(&agent.agent_id)),
+            &scan.facts,
+        ) {
+            out.push(SubagentWireState {
+                agent,
+                lifecycle: scan.lifecycle,
+                open_turn: scan.open_turn,
+            });
+        }
+    }
+    out
 }
 
 fn is_word_byte(b: u8) -> bool {
@@ -402,6 +560,97 @@ pub fn output_agent_ids(value: &Value) -> Vec<String> {
     let mut out = Vec::new();
     visit(value, 0, &mut out);
     out
+}
+
+fn is_exact_agent_id(s: &str) -> bool {
+    s.strip_prefix("agent-")
+        .map(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or(false)
+}
+
+fn push_unique_id(out: &mut Vec<String>, id: &str) {
+    if !out.iter().any(|x| x == id) {
+        out.push(id.to_string());
+    }
+}
+
+/// Extracts declared `agent_id` fields or `agent_id:`/`agent_id=` line headers first so report prose
+/// mentioning other `agent-N` IDs cannot pollute call ownership; falls back to legacy `output_agent_ids`.
+fn declared_agent_ids(value: &Value) -> Vec<String> {
+    fn visit_fields(v: &Value, depth: usize, out: &mut Vec<String>) {
+        if depth > 8 || out.len() >= 64 {
+            return;
+        }
+        match v {
+            Value::Object(map) => {
+                for key in ["agent_id", "agentId"] {
+                    if let Some(s) = map
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .filter(|s| is_exact_agent_id(s))
+                    {
+                        push_unique_id(out, s);
+                    }
+                }
+                for child in map.values() {
+                    visit_fields(child, depth + 1, out);
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    visit_fields(child, depth + 1, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn visit_text_headers(v: &Value, depth: usize, out: &mut Vec<String>) {
+        if depth > 8 || out.len() >= 64 {
+            return;
+        }
+        match v {
+            Value::String(s) => {
+                if !s.contains("agent_id") {
+                    return;
+                }
+                for line in s.lines() {
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    let t = line.trim_start();
+                    if let Some(rest) = t
+                        .strip_prefix("agent_id:")
+                        .or_else(|| t.strip_prefix("agent_id="))
+                        && let Some(tok) = rest.split_whitespace().next()
+                        && is_exact_agent_id(tok)
+                    {
+                        push_unique_id(out, tok);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    visit_text_headers(child, depth + 1, out);
+                }
+            }
+            Value::Object(map) => {
+                for child in map.values() {
+                    visit_text_headers(child, depth + 1, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    visit_fields(value, 0, &mut out);
+    if !out.is_empty() {
+        return out;
+    }
+    visit_text_headers(value, 0, &mut out);
+    if !out.is_empty() {
+        return out;
+    }
+    output_agent_ids(value)
 }
 
 /// `readAgentCallProofs(sessionId)` (lib.mjs:711-745).
@@ -479,7 +728,7 @@ pub fn read_agent_call_proofs(paths: &Paths, session_id: &str) -> CallProofs {
             calls[idx].result = Some(AgentCallResult {
                 time: lifecycle_record_time(&record),
                 is_error: result.get("isError") == Some(&Value::Bool(true)),
-                agent_ids: output_agent_ids(result.get("output").unwrap_or(&Value::Null)),
+                agent_ids: declared_agent_ids(result.get("output").unwrap_or(&Value::Null)),
             });
         }
     }
@@ -542,10 +791,9 @@ fn agent_call_terminal_state(call: &AgentCall, agents: &[AgentLifecycle]) -> (bo
 
 /// `inspectSubagentTermination(sessionId)` (lib.mjs:747-793).
 pub fn inspect_subagent_termination(paths: &Paths, session_id: &str) -> TerminationProof {
-    let mut agents: Vec<AgentLifecycle> = list_agent_wires(paths, session_id)
-        .iter()
-        .filter(|a| a.agent_id != MAIN_AGENT_ID)
-        .map(read_agent_lifecycle)
+    let mut agents: Vec<AgentLifecycle> = list_subagent_wire_states(paths, session_id)
+        .into_iter()
+        .map(|s| s.lifecycle)
         .collect();
     let main = read_agent_call_proofs(paths, session_id);
     let mut pending = false;
@@ -787,34 +1035,40 @@ pub fn running_subagents(
     sess: Option<&Session>,
     now: i64,
 ) -> Vec<Marker> {
+    running_subagents_excluding_call(paths, session_id, sess, now, None)
+}
+
+pub fn running_subagents_excluding_call(
+    paths: &Paths,
+    session_id: &str,
+    sess: Option<&Session>,
+    now: i64,
+    exclude_call_id: Option<&str>,
+) -> Vec<Marker> {
     let mut out: Vec<Marker> = subagent_markers_all(sess);
-    for agent in list_agent_wires(paths, session_id) {
-        if agent.agent_id == MAIN_AGENT_ID {
+    let states = list_subagent_wire_states(paths, session_id);
+    for s in &states {
+        if (now as f64) - s.agent.mtime_ms > SUBAGENT_WIRE_ACTIVE_MS {
             continue;
         }
-        if (now as f64) - agent.mtime_ms > SUBAGENT_WIRE_ACTIVE_MS {
+        if s.lifecycle.state == LifecycleState::Ended && !s.open_turn {
             continue;
         }
-        let lifecycle = read_agent_lifecycle(&agent);
-        if lifecycle.state == LifecycleState::Ended && !wire_has_open_turn(&agent) {
-            continue;
-        }
-        if out.iter().any(|m| m.agent_id == agent.agent_id) {
+        if out.iter().any(|m| m.agent_id == s.agent.agent_id) {
             continue;
         }
         out.push(Marker {
-            agent_id: agent.agent_id.clone(),
-            started_at: agent.mtime_ms,
+            agent_id: s.agent.agent_id.clone(),
+            started_at: s.agent.mtime_ms,
             source: "wire",
         });
     }
-    let agents: Vec<AgentLifecycle> = list_agent_wires(paths, session_id)
-        .iter()
-        .filter(|a| a.agent_id != MAIN_AGENT_ID)
-        .map(read_agent_lifecycle)
-        .collect();
+    let agents: Vec<AgentLifecycle> = states.iter().map(|s| s.lifecycle.clone()).collect();
     let main = read_agent_call_proofs(paths, session_id);
     for call in &main.calls {
+        if exclude_call_id.is_some_and(|ex| call.id == ex) {
+            continue;
+        }
         let (pending, _terminal) = agent_call_terminal_state(call, &agents);
         if !pending {
             continue;

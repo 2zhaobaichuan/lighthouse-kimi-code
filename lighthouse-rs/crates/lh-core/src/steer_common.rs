@@ -168,3 +168,25 @@ where
         Ok(None) | Err(_) => None,
     }
 }
+
+/// Read-only cross-guard check: L15 context guard already claimed/sent a `/steer` within `window_ms`.
+/// Mirrors `L15_LAST_STEER_AT_KEY` in `lh-hook` (`l15_last_steer_at`) without writing any state.
+pub fn l15_steer_sent_recently(
+    paths: &Paths,
+    session_id: &str,
+    now_ms: i64,
+    window_ms: i64,
+) -> bool {
+    let Ok(st) = crate::state::load_state(paths) else {
+        return false;
+    };
+    let Some(sess) = st.sessions.get(session_id) else {
+        return false;
+    };
+    let at = sess
+        .extra
+        .get("l15_last_steer_at")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    at > 0 && now_ms.saturating_sub(at) >= 0 && now_ms.saturating_sub(at) < window_ms
+}
