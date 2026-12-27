@@ -177,10 +177,74 @@ pub fn message_text_of(payload: &Value) -> Option<String> {
     None
 }
 
+fn has_lighthouse_guard_meta(v: &Value, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    match v {
+        Value::Object(map) => {
+            if let Some(g) = map.get("lighthouse_guard")
+                && g.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)
+            {
+                return true;
+            }
+            map.values()
+                .any(|child| has_lighthouse_guard_meta(child, depth + 1))
+        }
+        Value::Array(items) => items
+            .iter()
+            .any(|it| has_lighthouse_guard_meta(it, depth + 1)),
+        _ => false,
+    }
+}
+
+pub fn has_non_plugin_prompt_id(payload: &Value) -> bool {
+    for key in ["prompt_id", "promptId", "messageId"] {
+        if let Some(id) = payload_field(payload, &[key]).and_then(Value::as_str) {
+            let t = id.trim();
+            if !t.is_empty() {
+                let is_lh = t.starts_with("lh-wait-")
+                    || t.starts_with("lh-bossreq-")
+                    || t.starts_with("lh-l10gov-");
+                return !is_lh;
+            }
+        }
+    }
+    false
+}
+
 pub fn is_steer_payload(payload: &Value) -> bool {
-    payload_field(payload, &["is_steer", "isSteer"])
+    if payload_field(payload, &["is_steer", "isSteer"])
         .and_then(Value::as_bool)
         .unwrap_or(false)
+    {
+        return true;
+    }
+    if has_lighthouse_guard_meta(payload, 0) {
+        return true;
+    }
+    if has_non_plugin_prompt_id(payload) {
+        return false;
+    }
+    for key in ["prompt_id", "promptId", "messageId"] {
+        if let Some(id) = payload_field(payload, &[key]).and_then(Value::as_str)
+            && (id.trim().starts_with("lh-wait-")
+                || id.trim().starts_with("lh-bossreq-")
+                || id.trim().starts_with("lh-l10gov-"))
+        {
+            return true;
+        }
+    }
+    if let Some(text) = message_text_of(payload) {
+        let t = text.trim_start();
+        if t.starts_with("【灯塔子代理等待保护 · 非用户输入】")
+            || t.starts_with("【灯塔子代理等待保护 · 送达复核】上条等待提醒经宿主排队延迟送达")
+            || t.starts_with("【灯塔子代理等待保护 · 送达复核】此刻实时复核仍有 ")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn is_real_user_text(text: &str) -> bool {
