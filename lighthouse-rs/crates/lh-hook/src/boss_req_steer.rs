@@ -88,6 +88,20 @@ struct SidecarState {
     last_batch_hash: String,
     last_sent_at: i64,
     last_attempt_at: i64,
+    claim_id: String,
+    unconfirmed_batch_hash: String,
+}
+
+static CLAIM_NONCE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_claim_id(now_ms: i64) -> String {
+    let seq = CLAIM_NONCE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let digest = fnv1a64_hex(format!("{nanos}:{seq}:{now_ms}").as_bytes());
+    format!("{digest}-{:x}", std::process::id())
 }
 
 fn read_sidecar(path: &Path) -> SidecarState {
@@ -105,6 +119,16 @@ fn read_sidecar(path: &Path) -> SidecarState {
                 .get("last_attempt_at")
                 .and_then(Value::as_i64)
                 .unwrap_or(0),
+            claim_id: v
+                .get("claim_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            unconfirmed_batch_hash: v
+                .get("unconfirmed_batch_hash")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         })
         .unwrap_or_default()
 }
@@ -114,12 +138,22 @@ fn write_sidecar(path: &Path, st: &SidecarState) -> std::io::Result<()> {
     let tmp = dir.join(format!(
         ".boss-req-{}.{}.tmp",
         std::process::id(),
-        fnv1a64_hex(format!("{}|{:?}", path.display(), st.last_attempt_at).as_bytes())
+        fnv1a64_hex(
+            format!(
+                "{}|{:?}|{}",
+                path.display(),
+                st.last_attempt_at,
+                st.claim_id
+            )
+            .as_bytes()
+        )
     ));
     let bytes = serde_json::to_vec(&json!({
         "last_batch_hash": st.last_batch_hash,
         "last_sent_at": st.last_sent_at,
         "last_attempt_at": st.last_attempt_at,
+        "claim_id": st.claim_id,
+        "unconfirmed_batch_hash": st.unconfirmed_batch_hash,
     }))
     .map_err(|e| std::io::Error::other(e.to_string()))?;
     if let Err(e) = std::fs::write(&tmp, &bytes) {
@@ -131,6 +165,25 @@ fn write_sidecar(path: &Path, st: &SidecarState) -> std::io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+/// Canonical fingerprint of the current open boss-requirement item ID set (independent of whether
+/// the steer plan renders as a normal batch or a compact `c...` replay batch). Prefixed with `u` so a
+/// non-empty fingerprint never collides with compact hash strings.
+fn open_items_fingerprint(entries: &[Value]) -> String {
+    let mut ids: Vec<&str> = entries
+        .iter()
+        .filter(|e| {
+            lh_core::governance::boss_reqs::is_unreviewed(e)
+                || lh_core::governance::boss_reqs::is_open_task(e)
+                || lh_core::governance::boss_reqs::is_awaiting_user(e)
+        })
+        .map(|e| e.get("req_id").and_then(Value::as_str).unwrap_or(""))
+        .filter(|id| !id.is_empty())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    format!("u{}", fnv1a64_hex(ids.join("|").as_bytes()))
 }
 
 fn sidecar_paths(paths: &Paths, session_id: &str) -> (PathBuf, PathBuf) {
@@ -149,24 +202,34 @@ fn sidecar_paths(paths: &Paths, session_id: &str) -> (PathBuf, PathBuf) {
     )
 }
 
-fn record_failed_attempt(lock_path: &Path, sidecar_path: &Path, now_ms: i64) {
+/// Restores `prev` occupancy only while `claim_id` is still the persisted owner; otherwise leaves the
+/// newer claim untouched. `unconfirmed_hash = Some(h)` records an unknown-delivery (timeout) batch
+/// fingerprint while keeping the 30s `last_attempt_at` backoff; `None` is a definite-failure rollback.
+fn settle_claim_restore(
+    lock_path: &Path,
+    sidecar_path: &Path,
+    claim_id: &str,
+    now_ms: i64,
+    prev: &SidecarState,
+    unconfirmed_hash: Option<&str>,
+) {
+    if claim_id.is_empty() {
+        return;
+    }
     if let Some(_guard) = acquire_sidecar_lock(lock_path, SIDE_LOCK_BUDGET_MS) {
         let cur = read_sidecar(sidecar_path);
+        if cur.claim_id != claim_id {
+            return;
+        }
         let next = SidecarState {
-            last_batch_hash: cur.last_batch_hash,
-            last_sent_at: cur.last_sent_at,
+            last_batch_hash: prev.last_batch_hash.clone(),
+            last_sent_at: prev.last_sent_at,
             last_attempt_at: now_ms,
-        };
-        let _ = write_sidecar(sidecar_path, &next);
-    }
-}
-
-fn record_sent_ok(lock_path: &Path, sidecar_path: &Path, batch_hash: &str, now_ms: i64) {
-    if let Some(_guard) = acquire_sidecar_lock(lock_path, SIDE_LOCK_BUDGET_MS) {
-        let next = SidecarState {
-            last_batch_hash: batch_hash.to_string(),
-            last_sent_at: now_ms,
-            last_attempt_at: now_ms,
+            claim_id: prev.claim_id.clone(),
+            unconfirmed_batch_hash: match unconfirmed_hash {
+                Some(h) => h.to_string(),
+                None => prev.unconfirmed_batch_hash.clone(),
+            },
         };
         let _ = write_sidecar(sidecar_path, &next);
     }
@@ -241,11 +304,13 @@ pub fn run_boss_req_steer_with_transport(
         } => (batch_hash, text, compact),
     };
 
-    // Lock-side recheck to prevent two concurrent Post processes from sending the same batch.
+    let items_fp = open_items_fingerprint(&entries);
+
+    // Lock-side claim: persist occupancy BEFORE releasing lock so a concurrent Post cannot pass recheck.
     if std::fs::create_dir_all(sidecar_path.parent().unwrap_or(&paths.state_dir)).is_err() {
         return BossReqSteerOutcome::Skipped;
     }
-    {
+    let (claim_prev, claim_id): (SidecarState, String) = {
         let Some(_guard) = acquire_sidecar_lock(&lock_path, SIDE_LOCK_BUDGET_MS) else {
             return BossReqSteerOutcome::Skipped;
         };
@@ -261,11 +326,16 @@ pub fn run_boss_req_steer_with_transport(
             BossReqSteerPlan::Skip => return BossReqSteerOutcome::Skipped,
             BossReqSteerPlan::Send { .. } => {}
         }
+        if !cur.unconfirmed_batch_hash.is_empty() && cur.unconfirmed_batch_hash == items_fp {
+            return BossReqSteerOutcome::Skipped;
+        }
         if transport.is_none() {
             let next = SidecarState {
-                last_batch_hash: cur.last_batch_hash,
+                last_batch_hash: cur.last_batch_hash.clone(),
                 last_sent_at: cur.last_sent_at,
                 last_attempt_at: now_ms,
+                claim_id: cur.claim_id.clone(),
+                unconfirmed_batch_hash: cur.unconfirmed_batch_hash.clone(),
             };
             let _ = write_sidecar(&sidecar_path, &next);
             log(
@@ -274,14 +344,41 @@ pub fn run_boss_req_steer_with_transport(
             );
             return BossReqSteerOutcome::NoTransport;
         }
-    }
+        let claim_id = next_claim_id(now_ms);
+        let claim = SidecarState {
+            last_batch_hash: batch_hash.clone(),
+            last_sent_at: now_ms,
+            last_attempt_at: now_ms,
+            claim_id: claim_id.clone(),
+            unconfirmed_batch_hash: cur.unconfirmed_batch_hash.clone(),
+        };
+        if write_sidecar(&sidecar_path, &claim).is_err() {
+            return BossReqSteerOutcome::Skipped;
+        }
+        (cur, claim_id)
+    };
 
     let Some(transport) = transport else {
+        settle_claim_restore(
+            &lock_path,
+            &sidecar_path,
+            &claim_id,
+            now_ms,
+            &claim_prev,
+            None,
+        );
         return BossReqSteerOutcome::NoTransport;
     };
 
     if !steer_common::precheck_turn_activity(transport, session_id, STEER_GET_TIMEOUT_MS) {
-        record_failed_attempt(&lock_path, &sidecar_path, now_ms);
+        settle_claim_restore(
+            &lock_path,
+            &sidecar_path,
+            &claim_id,
+            now_ms,
+            &claim_prev,
+            None,
+        );
         log(
             paths,
             &format!("req_steer_skipped_no_transport sid={session_id} reason=activity_precheck"),
@@ -295,7 +392,14 @@ pub fn run_boss_req_steer_with_transport(
         now_ms,
         crate::gov_steer::L10_GOV_MIN_GAP_AFTER_L15_MS,
     ) {
-        record_failed_attempt(&lock_path, &sidecar_path, now_ms);
+        settle_claim_restore(
+            &lock_path,
+            &sidecar_path,
+            &claim_id,
+            now_ms,
+            &claim_prev,
+            None,
+        );
         log(
             paths,
             &format!("req_steer_skipped reason=l15_recent_steer sid={session_id}"),
@@ -306,7 +410,6 @@ pub fn run_boss_req_steer_with_transport(
     let body = build_boss_req_steer_body(session_id, &text, &format!("{batch_hash}|{now_ms}"));
     match steer_common::post_steer(transport, session_id, &body, STEER_POST_TIMEOUT_MS) {
         SteerPostOutcome::SentOk => {
-            record_sent_ok(&lock_path, &sidecar_path, &batch_hash, now_ms);
             if compact_pending || compact {
                 let _ = update_state(paths, &steer_common::STEER_STATE_UPDATE_OPTS, |s| {
                     clear_compact_pending_in_state(s, session_id);
@@ -319,17 +422,31 @@ pub fn run_boss_req_steer_with_transport(
             BossReqSteerOutcome::SentOk
         }
         SteerPostOutcome::TimeoutAfterSend => {
-            record_failed_attempt(&lock_path, &sidecar_path, now_ms);
+            settle_claim_restore(
+                &lock_path,
+                &sidecar_path,
+                &claim_id,
+                now_ms,
+                &claim_prev,
+                Some(&items_fp),
+            );
             log(
                 paths,
                 &format!(
-                    "boss-req-steer timeout-after-send sid={session_id} compact_pending_kept=true"
+                    "boss-req-steer timeout-after-send sid={session_id} note=unconfirmed_suppressed"
                 ),
             );
             BossReqSteerOutcome::TimeoutAfterSend
         }
         SteerPostOutcome::Failed(status) => {
-            record_failed_attempt(&lock_path, &sidecar_path, now_ms);
+            settle_claim_restore(
+                &lock_path,
+                &sidecar_path,
+                &claim_id,
+                now_ms,
+                &claim_prev,
+                None,
+            );
             log(
                 paths,
                 &format!("req_steer_skipped_no_transport sid={session_id} status={status}"),

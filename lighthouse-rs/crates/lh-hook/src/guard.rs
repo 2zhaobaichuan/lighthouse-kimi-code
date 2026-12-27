@@ -271,6 +271,22 @@ fn run_hook_dispatch(
         return Ok(HookOutcome::ok());
     }
 
+    if channel == "user-prompt-submit"
+        && let Some(line) =
+            crate::subagent_wait::subagent_wait_delivery_recheck_line(paths, &session_id, payload)
+    {
+        log(paths, &format!("subagent-wait-ups-recheck {session_id}"));
+        return Ok(HookOutcome {
+            exit_code: 0,
+            stdout: format!("{line}\n"),
+            stderr: String::new(),
+        });
+    }
+
+    if channel == "user-prompt-submit" && lh_core::governance::hook::is_steer_payload(payload) {
+        return Ok(HookOutcome::ok());
+    }
+
     let payload_cwd: Option<String> = field(payload, &["cwd"]).and_then(string_trimmed_or_none);
 
     let cfg = load_config(paths)?;

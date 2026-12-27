@@ -550,13 +550,13 @@ pub fn post_tool_wait_intervention_with_transport(
     }
 
     let mut st = lh_core::load_state(paths)?;
-    let mut subs = lh_core::running_subagent_ids_excluding_call(
+    let units = lh_core::subagents::running_subagent_units_excluding_call(
         paths,
         &mut st,
         session_id,
         Some(tool_call_id),
     )?;
-    if subs.is_empty() {
+    if units.is_empty() {
         return Ok(None);
     }
     let parallel_until = st
@@ -566,6 +566,20 @@ pub fn post_tool_wait_intervention_with_transport(
         .map(js_number)
         .unwrap_or(0.0);
     if parallel_until.is_finite() && parallel_until > now as f64 {
+        return Ok(None);
+    }
+
+    let cur_pos = lh_core::subagents::find_main_tool_call_position(paths, session_id, tool_call_id);
+    let mut subs: Vec<String> = Vec::new();
+    for u in &units {
+        if u.linked_call_foreground || is_same_parallel_spawn(u, &cur_pos) {
+            continue;
+        }
+        if !subs.contains(&u.agent_id) {
+            subs.push(u.agent_id.clone());
+        }
+    }
+    if subs.is_empty() {
         return Ok(None);
     }
 
@@ -609,4 +623,89 @@ pub fn post_tool_wait_intervention_with_transport(
         stdout,
         stderr: String::new(),
     }))
+}
+
+fn is_same_parallel_spawn(
+    u: &lh_core::subagents::RunningSubagentUnit,
+    cur_pos: &Option<(Option<String>, Option<i64>, Option<String>)>,
+) -> bool {
+    let Some((cur_turn, cur_step, cur_su)) = cur_pos else {
+        return false;
+    };
+    let turn_match = u
+        .turn_id
+        .as_deref()
+        .zip(cur_turn.as_deref())
+        .map(|(a, b)| a == b)
+        .unwrap_or(false);
+    if !turn_match {
+        return false;
+    }
+    let step_match = u.step.is_some() && u.step == *cur_step;
+    let su_match = u.step_uuid.as_deref().is_some() && u.step_uuid.as_deref() == cur_su.as_deref();
+    step_match || su_match
+}
+
+pub fn subagent_wait_delivery_recheck_line(
+    paths: &Paths,
+    session_id: &str,
+    payload: &Value,
+) -> Option<String> {
+    let pid = payload_str(payload, &["prompt_id", "promptId"]).unwrap_or("");
+    let text = lh_core::governance::hook::message_text_of(payload);
+    let by_prefix = !lh_core::governance::hook::has_non_plugin_prompt_id(payload)
+        && text
+            .as_deref()
+            .map(|t| {
+                t.trim_start()
+                    .starts_with("【灯塔子代理等待保护 · 非用户输入】")
+            })
+            .unwrap_or(false);
+    if !pid.starts_with("lh-wait-") && !by_prefix {
+        return None;
+    }
+
+    let now_ms_i64 = chrono_now_ms(paths);
+    let guard_off = lh_core::load_config(paths)
+        .map(|c| !c.subagent_wait_guard_enabled())
+        .unwrap_or(false);
+    let mut st = lh_core::load_state(paths).ok()?;
+    let units =
+        lh_core::subagents::running_subagent_units_excluding_call(paths, &mut st, session_id, None)
+            .unwrap_or_default();
+    let parallel_until = st
+        .sessions
+        .get(session_id)
+        .and_then(|s| s.get_extra("subagent_parallel_until"))
+        .map(js_number)
+        .unwrap_or(0.0);
+    let parallel_active = parallel_until.is_finite() && parallel_until > now_ms_i64 as f64;
+
+    let mut ids: Vec<String> = Vec::new();
+    for u in &units {
+        if !u.linked_call_foreground && !ids.contains(&u.agent_id) {
+            ids.push(u.agent_id.clone());
+        }
+    }
+
+    if guard_off || parallel_active || ids.is_empty() {
+        Some(
+            "【灯塔子代理等待保护 · 送达复核】上条等待提醒经宿主排队延迟送达；此刻实时复核已无运行中的后台子代理（或守卫已停用/已获并行授权），上条「子代理尚未返回反馈」与立即停手指令已失效作废。请忽略上条停止指令，继续按老板当前任务正常工作。"
+                .to_string(),
+        )
+    } else {
+        Some(format!(
+            "【灯塔子代理等待保护 · 送达复核】此刻实时复核仍有 {} 个后台子代理运行中（{}），上条提醒仍适用；主窗口请结束本回合等待或用白名单 TaskOutput 等待（老板最新指令优先）。",
+            ids.len(),
+            ids.join("、")
+        ))
+    }
+}
+
+fn chrono_now_ms(paths: &Paths) -> i64 {
+    let _ = paths;
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
