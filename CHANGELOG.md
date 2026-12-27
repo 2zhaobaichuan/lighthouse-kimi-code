@@ -2,6 +2,19 @@
 
 本文件记录灯塔协议（Lighthouse Protocol）各版本的重要变更，格式参考 Keep a Changelog 惯例。
 
+## [3.0.2] - 2026-12-27
+
+补丁版本 `v3.0.2`（面向 Windows 上的 Kimi Code Desktop）：集中修复提醒与子代理计数/时机、heredoc 解析的四类误报根因。`kimi.plugin.json` 的 `version`/`name`、`SYSTEM.md`（31,897 字节）与 302 项自检口径保持不变。
+
+### 修复
+- **老板需求账本 `/steer` 并发重复提醒**：`boss_req_steer` 原复查锁在 HTTP 发送与写 `last_sent_at` 之前释放，并行 Post 进程可在几十毫秒窗口内同时通过检查造成双发（实测 72ms 内两条，历史另有 14ms）。现改为锁内先写入带唯一 `claim_id` 的占用再释放锁；明确失败（HTTP 失败码/发送前检查未过）仅在 `claim_id` 仍为当前认领者时回滚原值并保留 30s 失败退避；HTTP 超时（服务端可能已收到）在认领归属校验下记录以 `u` 前缀标识的未闭环条目集合指纹（写入既有 sidecar 字段 `unconfirmed_batch_hash`）并保留 30s `last_attempt_at` 退避，同一未闭环条目集合不再重投（普通批与压缩重投批跨形式同集合同样去重），新需求使批次哈希变化后仍可发送，不改 R13 新 hash 120s 既定策略。
+- **运行中子代理数量重复计数**：`running_subagents_excluding_call` 原把钩子标记键（类型名）、wire 目录 ID（`agent-N`）与未落回执 `Agent` 调用占位（`call:...`）直接按字符串取并集，1 个子代理可被算成多个并污染等待守卫与 Stop/交班计数。现解析主 wire `subagent.spawned`（`parentToolCallId`/`subagentId`/`subagentName`/`runInBackground`）关联真实代理，统一由 `build_running_units` 先合并真实 ID 运行单元（保留前台/步骤元数据，同 ID marker 不覆盖）再按 marker `count` 扣除已确认运行与近期已终结槽位、只补未解释余量（半行未解析调用不多扣），已终结关联代理不再误算 pending；排除单个父工具调用只排除无 linked 占位而保留仍存活 linked 子代理，近期终结槽位按真实终结代理 ID 去重且仅在终结证据成立时扣除；`running_subagents*` 各入口共用同一单元构建器。
+- **子代理等待提醒送达时机错（前台阻塞 + 宿主延迟投递）**：前台子代理阻塞主循环至返回，宿主把 `/steer` 压到 `turn.ended` 后才落盘，导致子代理完成后才收到「子代理尚未返回」。现 Post 守卫跳过显式前台子代理与同一 step 并行派生的兄弟工具；`user-prompt-submit` 新增等待提醒送达时刻实时复核（无后台子代理则提示上条已失效作废，有则给出实时准确数量与 ID），且复核后 steer 载荷统一静默早退、不再叠意图闸/写集/激活提醒；`is_steer_payload` 与等待复核共用同一来源判定：识别 `is_steer`、`lighthouse_guard` 元数据与 `lh-wait-`/`lh-bossreq-`/`lh-l10gov-` 前缀 ID，对带非插件 `prompt_id`（如宿主真人 `msg_…`）的真人输入不再仅凭守卫样式文本前缀改判 steer 或进入等待复核，避免守卫 steer 叠加提醒的同时不误吞老板本人手打的新需求。
+- **Bash heredoc 正文误解析与安全防绕过**：原分词器把 heredoc 正文当 shell 行扫描，把 Python `len(s) > 600:` 解析成重定向写文件 `600:`（产生幽灵未申报写文件），也可能把正文里的 `git push` 误当 shell 命令段。现识别 `<<`/`<<-`（区分 `<<<`），定界符复用主分词器同一套 `QuoteMode` 状态机与转义解码函数（支持 `E'OF'`、`$'EOF'`、`$"…"`、双引号内 `\` 仅在 `$`/反引号/`"`/`\`/换行前特殊处理、反斜杠拼接、`<<''` 空定界符空行结束，以及未展开 `$(…)`/`${…}`/反引号平衡组按 Bash 字面定界词处理）做符合 Bash 规则的 shell 引号移除，换行（含注释行尾换行）后按定界行跳过正文；定界符无法无歧义解析为单行词时不登记跳过（fail-closed 继续逐行扫描，不吞后续真实 `git push` 或重定向）。命令行自身重定向（`> out.txt`）与后续/命令段末 `git push` 照常捕获。
+
+### 测试
+- 新增 3 个独立测试文件共 26 项回归测试（`r20_heredoc_scan.rs` 9 项、`r20_subagent_dedup.rs` 7 项、`r20_reminder_falsepos.rs` 10 项，含 9 项基础误报复现与 17 项独立审查对抗加固），基础复现经独立审查在基线 `fe741dd` 上验证先红后绿；既有测试断言 0 删改；`cargo fmt --check`、`cargo clippy -D warnings` 与全工作区串行测试（125 个测试目标、1,185 passed / 0 failed）全绿。
+
 ## [3.0] - 2026-12-27
 
 灯塔协议 3.0（副名「超长工程解决方案」）原生 Rust 自包含发行版，面向 **Windows 上的 Kimi Code Desktop**，定位为超长工程流程治理解决方案：自动换窗接力是物理底座之一，不是全部能力。
