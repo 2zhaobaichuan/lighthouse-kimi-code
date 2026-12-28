@@ -63,7 +63,7 @@ Two things to know before using it:
 - **House rules are soft agreements, not machine gates**: Text in `AGENTS.md` instructs the model and is followed most of the time, but it is not enforced by code the way `deny_actions` or strict-mode write scope is. Real red lines still rely on plugin hard gates and your own approval.
 - **Whatever you write there is sent to the AI model**: `AGENTS.md` goes into the model's prompt (the plugin itself runs locally, but model inference requests are sent by the Kimi Code client). **Never put passwords, API keys, tokens, personal secrets, or confidential internal data in `AGENTS.md`.** Also, writing "ignore Lighthouse" in it will not switch off plugin hooks or ledgers — it only confuses the model, so do not write that.
 
-The four rules below cover gaps where the plugin deliberately stops or only checks structure. They are generic and contain no private data. Copy the ones you like into `AGENTS.md` in your project root and replace the angle-bracket placeholder with your own path:
+The five rules below cover gaps where the plugin deliberately stops or only checks structure. They are generic and contain no private data. Copy the ones you like into `AGENTS.md` in your project root and replace the angle-bracket placeholder with your own path:
 
 ```text
 # My AI collaboration house rules
@@ -72,13 +72,15 @@ The four rules below cover gaps where the plugin deliberately stops or only chec
 - Ask when unclear instead of guessing: If a requirement is ambiguous or missing key context, state your understanding and ask me first rather than editing files on a guess. Never do anything I explicitly excluded.
 - List files before editing: Before editing a batch of files, tell me in plain language which files you plan to change. When finished, briefly report what changed and how tests went; do not claim work is done without verification.
 - Respect my personal no-go zones: Do not modify or delete <fill in your important folders or files here> without my separate explicit approval. Always ask me first before spending money, touching account credentials, or sending/uploading content externally.
+- Independent review for big changes (guard against drift): For multi-file, multi-step logic or feature changes, write acceptance criteria independently from my original request first, then spawn a fresh reviewer subagent that did not write the code (or use a separate clean session if subagents are unavailable) to check two kinds of drift: understanding drift (requirements dropped, narrowed, or swapped) and execution drift (code not truly meeting the spec, tests weakened, or open debts hidden). The reviewer must build new inputs and run adversarial tests or end-to-end checks itself (not only the implementer's own tests), and check the before/after test-assertion diff for weakened assertions. It passes only when data loss, security breaches, forged evidence, and broken core requirements are at zero and every remaining issue has a concrete disposition; if the same dispute is still unresolved after two re-review rounds, the main session decides from the evidence instead of re-reviewing forever. Skip this process for typo/comment-only edits or read-only lookups.
 ```
 
-**Why these four pair well with Lighthouse?**
+**Why these five pair well with Lighthouse?**
 
 - Rule 1 covers exactly what verbatim quote checks do not cover: text you paste yourself is treated as your message by the plugin. This house rule tells the model not to execute commands embedded in reference material (for example, when you paste a proposal for review).
 - Rules 2 and 3 run in the same direction as Lighthouse's intent gate, requirement ledger, and write-batch checks: house rules tell the model *how* to behave, while Lighthouse checks *whether items were registered and backed by real files* at registration, handoff, and settlement points.
 - Rule 4 states your own red lines: the plugin's hard gates protect a fixed default set of commands, while your own "never touch this folder" boundary belongs here.
+- Rule 5 covers what code gates cannot judge — semantic faithfulness: Lighthouse can hard-block out-of-scope writes, forged quotes, and budget overruns, but it cannot tell whether the AI misunderstood your intent or implemented the wrong behavior. Rule 5 adds independent review and adversarial checks for that gap. It is still a soft agreement (followed by the model, not a new plugin hard gate), and you do not need it for trivial typo or comment edits.
 
 ## Install, reload, and self-check (about 2 minutes)
 
