@@ -300,7 +300,11 @@ fn assert_intent_whitelist(intent: &Map<String, Value>) {
             "intent contains non-whitelisted key {key}: {intent:?}"
         );
     }
-    assert!(intent.len() <= 7, "intent whitelist is 7 fields max");
+    assert!(
+        intent.len() <= INTENT_FIELDS.len(),
+        "intent whitelist is {} fields max",
+        INTENT_FIELDS.len()
+    );
 }
 
 fn assert_induction_whitelist(ind: &Map<String, Value>) {
@@ -4153,5 +4157,246 @@ fn r16_f_r2_11_delete_batch_exemption_chdir_fail_closed_pre_hook() {
     assert!(
         !root_still_ok.block && root_still_ok.stdout.is_empty(),
         "rm keep.txt still exempt under batch1"
+    );
+}
+
+// ================================================================ dialogue_mode A/B
+
+#[test]
+fn dialogue_mode_persists_in_intent_and_rejects_invalid_value() {
+    let fx = Fx::new("icg-dialogue-persist", json!({}));
+
+    // 模式B complete+continue 须 refined_requirement；dialogue_mode 落到 state.intent.dialogue_mode
+    let mut b = complete_continue();
+    b["dialogue_mode"] = json!("B");
+    b["refined_requirement"] = json!("补全后的完整要求：产出报告并附验证记录");
+    let resp_b = fx.review(b);
+    assert_eq!(resp_b["ok"], json!(true), "{resp_b}");
+    assert_eq!(resp_b["gate"], json!("complete"), "{resp_b}");
+    let intent = fx.intent().expect("intent object");
+    assert_intent_whitelist(&intent);
+    assert_eq!(intent["dialogue_mode"], json!("B"));
+    assert_eq!(intent["gate"], json!("complete"));
+
+    // 模式A 纯问答：complete+continue 直接放行，无需 refined_requirement
+    let mut a = complete_continue();
+    a["dialogue_mode"] = json!("A");
+    let resp_a = fx.review(a);
+    assert_eq!(resp_a["ok"], json!(true), "{resp_a}");
+    assert_eq!(resp_a["gate"], json!("complete"), "{resp_a}");
+    assert_eq!(fx.intent().unwrap()["dialogue_mode"], json!("A"));
+
+    // 非法 dialogue_mode 被拒且不覆盖上次成功写入的状态
+    let mut bad = complete_continue();
+    bad["dialogue_mode"] = json!("C");
+    let resp_bad = fx.review(bad);
+    assert_eq!(resp_bad["ok"], json!(false), "{resp_bad}");
+    assert!(
+        resp_bad["rejected_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("dialogue_mode"),
+        "{resp_bad}"
+    );
+    assert_eq!(
+        fx.intent().unwrap()["dialogue_mode"],
+        json!("A"),
+        "rejected review must not overwrite previous dialogue_mode"
+    );
+
+    // 数字类型同样报错
+    let mut wrong_type = complete_continue();
+    wrong_type["dialogue_mode"] = json!(1);
+    let resp_type = fx.review(wrong_type);
+    assert_eq!(resp_type["ok"], json!(false), "{resp_type}");
+    assert!(
+        resp_type["rejected_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("dialogue_mode"),
+        "{resp_type}"
+    );
+}
+
+#[test]
+fn dialogue_mode_b_quality_risk_requires_adjudication_and_hard_stops() {
+    let fx = Fx::new("icg-dialogue-quality", json!({}));
+
+    // quality_risk 不得 continue（即使带 refined_requirement）
+    let mut cont = complete_continue();
+    cont["classification"] = json!("quality_risk");
+    cont["dialogue_mode"] = json!("B");
+    cont["refined_requirement"] = json!("重做");
+    let r = fx.review(cont);
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert_eq!(r["gate"], json!("hard_stop"), "{r}");
+    assert!(
+        r["rejected_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("不得 continue"),
+        "{r}"
+    );
+
+    // 模式B stop 缺 adjudication 被拒（停下时必须给问题点、意见与选项）
+    let stop = json!({
+        "classification": "quality_risk",
+        "decision": "stop",
+        "dialogue_mode": "B",
+        "explicit_constraints": [],
+        "preserved_verbatim": [],
+        "tasks": tasks_one(),
+    });
+    let r = fx.review(stop.clone());
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert!(
+        r["rejected_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("adjudication"),
+        "{r}"
+    );
+
+    // adjudication 不完整（recommendation 空白 / options 含空白项）被拒
+    let mut blank_rec = stop.clone();
+    blank_rec["adjudication"] =
+        json!({"issue": "品质风险", "recommendation": "  ", "options": ["方案一"]});
+    let r = fx.review(blank_rec);
+    assert_eq!(r["ok"], json!(false), "{r}");
+    let mut blank_opt = stop.clone();
+    blank_opt["adjudication"] =
+        json!({"issue": "品质风险", "recommendation": "建议先确认", "options": ["方案一", " "]});
+    let r = fx.review(blank_opt);
+    assert_eq!(r["ok"], json!(false), "{r}");
+
+    // 完整 adjudication -> hard_stop，且落库 gate/ dialogue_mode
+    let mut ok_stop = stop;
+    ok_stop["adjudication"] = json!({
+        "issue": "按当前理解执行会导致产出品质差",
+        "recommendation": "建议先按方案一执行并保留回滚点",
+        "options": ["方案一：先做最小实现", "方案二：暂停等补充材料"],
+    });
+    let r = fx.review(ok_stop);
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert_eq!(r["gate"], json!("hard_stop"), "{r}");
+    let intent = fx.intent().expect("intent object");
+    assert_intent_whitelist(&intent);
+    assert_eq!(intent["gate"], json!("hard_stop"));
+    assert_eq!(intent["dialogue_mode"], json!("B"));
+}
+
+#[test]
+fn dialogue_mode_omitted_old_quality_risk_still_stops_only() {
+    let fx = Fx::new("icg-quality-legacy", json!({}));
+
+    // 旧口径（省略 dialogue_mode）：quality_risk 只能 stop，且 stop 不要求 adjudication
+    let mut cont = complete_continue();
+    cont["classification"] = json!("quality_risk");
+    let r = fx.review(cont);
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert_eq!(r["gate"], json!("hard_stop"), "{r}");
+    assert!(
+        r["rejected_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("quality_risk 类只能 stop"),
+        "{r}"
+    );
+
+    let stop = json!({
+        "classification": "quality_risk",
+        "decision": "stop",
+        "explicit_constraints": [],
+        "preserved_verbatim": [],
+        "tasks": tasks_one(),
+    });
+    let r = fx.review(stop);
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert_eq!(r["gate"], json!("hard_stop"), "{r}");
+    let intent = fx.intent().expect("intent object");
+    assert!(
+        !intent.contains_key("dialogue_mode"),
+        "omitted dialogue_mode must not be persisted: {intent:?}"
+    );
+}
+
+#[test]
+fn dialogue_mode_b_material_gap_continue_self_fills_even_in_ask_config() {
+    let fx = Fx::new("icg-dialogue-fill", json!({}));
+
+    let fill = json!({
+        "classification": "material_gap",
+        "decision": "continue",
+        "dialogue_mode": "B",
+        "gaps": [{"code": "G-TARGET", "detail": "产出物形态未说明"}],
+        "assumptions": [{
+            "id": "A1",
+            "text": "默认产出 Markdown 报告",
+            "basis": "参考历史交付习惯",
+            "impact_if_wrong": "改格式重交付",
+        }],
+        "refined_requirement": "按补全后的完整要求产出 Markdown 报告并附验证记录",
+        "explicit_constraints": [],
+        "preserved_verbatim": [],
+        "tasks": tasks_one(),
+    });
+
+    // ask 配置下模式B material_gap+continue 带完整 assumptions+refined_requirement 放行 self_fill_continue
+    let r = fx.review(fill.clone());
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert_eq!(r["gate"], json!("self_fill_continue"), "{r}");
+
+    // 缺 refined_requirement 被拒
+    let mut no_refined = fill.clone();
+    no_refined["refined_requirement"] = json!("   ");
+    let r = fx.review(no_refined);
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert!(
+        r["rejected_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("refined_requirement"),
+        "{r}"
+    );
+
+    // 缺 assumptions 被拒
+    let mut no_assumptions = fill.clone();
+    no_assumptions["assumptions"] = json!([]);
+    let r = fx.review(no_assumptions);
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert!(
+        r["rejected_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("assumptions"),
+        "{r}"
+    );
+
+    // G-CONFIRM 在模式B 不得 continue（需确认走 ask）
+    let mut confirm = fill.clone();
+    confirm["gaps"] = json!([{"code": "G-CONFIRM", "detail": "补全版待确认"}]);
+    let r = fx.review(confirm);
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert!(
+        r["rejected_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("G-CONFIRM"),
+        "{r}"
+    );
+
+    // 模式A 纯问答不允许 material_gap
+    let mut a = complete_continue();
+    a["dialogue_mode"] = json!("A");
+    a["classification"] = json!("material_gap");
+    a["gaps"] = json!([{"code": "G-TARGET", "detail": "产出物形态未说明"}]);
+    let r = fx.review(a);
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert!(
+        r["rejected_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("模式A"),
+        "{r}"
     );
 }
