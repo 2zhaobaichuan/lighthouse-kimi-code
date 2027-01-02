@@ -9,6 +9,24 @@ pub enum Classification {
     Error,
     Conflict,
     Overreach,
+    QualityRisk,
+}
+
+/// 对话模式（老板 2026-12-27 设计）：A=纯问答解释；B=含执行意图（默认补全后直做）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogueMode {
+    A,
+    B,
+}
+
+impl fmt::Display for DialogueMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            DialogueMode::A => "A",
+            DialogueMode::B => "B",
+        };
+        write!(f, "{name}")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +117,15 @@ pub fn normalize_classification(raw: &str) -> Option<Classification> {
         "error" => Some(Classification::Error),
         "conflict" => Some(Classification::Conflict),
         "overreach" => Some(Classification::Overreach),
+        "quality_risk" => Some(Classification::QualityRisk),
+        _ => None,
+    }
+}
+
+pub fn normalize_dialogue_mode(raw: &str) -> Option<DialogueMode> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "A" => Some(DialogueMode::A),
+        "B" => Some(DialogueMode::B),
         _ => None,
     }
 }

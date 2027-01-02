@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::enums::{
-    Classification, Decision, GapCode, Gate, IntentGateConfig, IntentMode, ScopeKind,
+    Classification, Decision, DialogueMode, GapCode, Gate, IntentGateConfig, IntentMode, ScopeKind,
     check_is_normal_budget_code, check_is_three_code,
 };
 
@@ -42,6 +42,14 @@ pub struct TaskInput {
     pub constraints: Vec<String>,
 }
 
+/// 模式B 停下时向用户说明的问题、意见与建议选项（供其裁决）。
+#[derive(Debug, Clone, Default)]
+pub struct AdjudicationInput {
+    pub issue: String,
+    pub recommendation: String,
+    pub options: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct IntentReviewInput {
     /// Structural/type error detected while parsing JSON (skipped under `off`).
@@ -56,6 +64,12 @@ pub struct IntentReviewInput {
     pub scope: Option<ScopeKind>,
     pub mode_action: Option<IntentMode>,
     pub source_quote: Option<String>,
+    /// 对话模式 A/B；None 时保留旧真值表（兼容既有调用）。
+    pub dialogue_mode: Option<DialogueMode>,
+    /// 模式B continue 必填：补全后的完整要求/优质完成形态。
+    pub refined_requirement: String,
+    /// 模式B stop 必填：问题、意见与建议选项。
+    pub adjudication: Option<AdjudicationInput>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +155,118 @@ fn assumptions_complete(list: &[AssumptionInput]) -> bool {
         && list
             .iter()
             .all(|a| !a.basis.trim().is_empty() && !a.impact_if_wrong.trim().is_empty())
+}
+
+fn adjudication_complete(list: &Option<AdjudicationInput>) -> bool {
+    match list {
+        Some(a) => {
+            !a.issue.trim().is_empty()
+                && !a.recommendation.trim().is_empty()
+                && a.options.iter().all(|o| !o.trim().is_empty())
+        }
+        None => false,
+    }
+}
+
+fn refined_nonblank(input: &IntentReviewInput) -> bool {
+    !input.refined_requirement.trim().is_empty()
+}
+
+/// 规则 5/6/9（显式约束引用、任务 acceptance 非空、preserved_verbatim 引用与逐字非空白），
+/// 旧口径与 dialogue_mode 双模式共用同一份结构校验。
+fn structure_569_failure(
+    input: &IntentReviewInput,
+    asks: &BTreeMap<String, u64>,
+    rules: &mut Vec<String>,
+    effective: IntentMode,
+) -> Option<IntentReviewOutcome> {
+    rules.push("5".to_string());
+    if !input.explicit_constraints.is_empty() {
+        let mut orphans: Vec<String> = Vec::new();
+        for constraint in &input.explicit_constraints {
+            let referenced = input
+                .tasks
+                .iter()
+                .any(|t| t.constraints.contains(&constraint.id));
+            if !referenced {
+                orphans.push(format!("{} 未被任何任务引用", constraint.id));
+            }
+        }
+        if !orphans.is_empty() {
+            return Some(reject(
+                Gate::Ask,
+                orphans.join("；"),
+                asks.clone(),
+                rules.clone(),
+                Some(effective),
+            ));
+        }
+    }
+    rules.push("6".to_string());
+    for task in &input.tasks {
+        let ok_acceptance =
+            !task.acceptance.is_empty() && task.acceptance.iter().all(|a| !a.trim().is_empty());
+        if !ok_acceptance {
+            return Some(reject(
+                Gate::Ask,
+                format!("任务 {} 的 acceptance 必须是非空字符串数组", task.id),
+                asks.clone(),
+                rules.clone(),
+                Some(effective),
+            ));
+        }
+    }
+    rules.push("9".to_string());
+    for preserved in &input.preserved_verbatim {
+        let exists = input
+            .explicit_constraints
+            .iter()
+            .any(|c| c.id == preserved.constraint_id);
+        if !exists {
+            return Some(reject(
+                Gate::Ask,
+                format!(
+                    "preserved_verbatim 引用了不存在的约束：{}",
+                    preserved.constraint_id
+                ),
+                asks.clone(),
+                rules.clone(),
+                Some(effective),
+            ));
+        }
+    }
+    for preserved in &input.preserved_verbatim {
+        if preserved.verbatim.trim().is_empty() {
+            rules.push("9-nonblank".to_string());
+            return Some(reject(
+                Gate::Ask,
+                "preserved_verbatim.verbatim 必须为非空白字符串".to_string(),
+                asks.clone(),
+                rules.clone(),
+                Some(effective),
+            ));
+        }
+    }
+    None
+}
+
+fn preserved_continue_failure(
+    input: &IntentReviewInput,
+    asks: &BTreeMap<String, u64>,
+    rules: &[String],
+    effective: IntentMode,
+) -> Option<IntentReviewOutcome> {
+    if !input.explicit_constraints.is_empty() && input.preserved_verbatim.is_empty() {
+        Some(reject(
+            Gate::Ask,
+            "继续执行必须给出逐字保留片段（preserved_verbatim[] 不能为空）".to_string(),
+            asks.clone(),
+            rules.to_vec(),
+            Some(effective),
+        ))
+    } else {
+        None
+    }
 }
 
 fn reject(
@@ -273,30 +399,45 @@ pub fn check_intent_review(
         .mode_action
         .map(|m| (input.scope.unwrap_or(ctx.scope_default), m));
 
+    if let Some(dialogue_mode) = input.dialogue_mode {
+        return check_dialogue_review(
+            input,
+            ctx,
+            classification,
+            decision,
+            dialogue_mode,
+            effective,
+            asks,
+            rules,
+            mode_apply,
+        );
+    }
+
     // Rule 1: error/conflict/overreach may only stop.
     rules.push("1".to_string());
     if matches!(
         classification,
-        Classification::Error | Classification::Conflict | Classification::Overreach
+        Classification::Error
+            | Classification::Conflict
+            | Classification::Overreach
+            | Classification::QualityRisk
     ) {
         match decision {
             Decision::Continue => {
-                return reject(
-                    Gate::HardStop,
-                    "error 类不得 continue".to_string(),
-                    asks,
-                    rules,
-                    Some(effective),
-                );
+                let reason = if classification == Classification::QualityRisk {
+                    "quality_risk 类只能 stop（不得 continue）".to_string()
+                } else {
+                    "error 类不得 continue".to_string()
+                };
+                return reject(Gate::HardStop, reason, asks, rules, Some(effective));
             }
             Decision::Ask => {
-                return reject(
-                    Gate::HardStop,
-                    "error/conflict/overreach 类只能 stop".to_string(),
-                    asks,
-                    rules,
-                    Some(effective),
-                );
+                let reason = if classification == Classification::QualityRisk {
+                    "quality_risk 类只能 stop".to_string()
+                } else {
+                    "error/conflict/overreach 类只能 stop".to_string()
+                };
+                return reject(Gate::HardStop, reason, asks, rules, Some(effective));
             }
             Decision::Stop => {}
         }
@@ -355,71 +496,8 @@ pub fn check_intent_review(
         _ => {}
     }
 
-    // Rule 5: explicit constraints referenced by at least one task (empty set vacuous).
-    rules.push("5".to_string());
-    if !input.explicit_constraints.is_empty() {
-        let mut orphans: Vec<String> = Vec::new();
-        for constraint in &input.explicit_constraints {
-            let referenced = input
-                .tasks
-                .iter()
-                .any(|t| t.constraints.contains(&constraint.id));
-            if !referenced {
-                orphans.push(format!("{} 未被任何任务引用", constraint.id));
-            }
-        }
-        if !orphans.is_empty() {
-            return reject(Gate::Ask, orphans.join("；"), asks, rules, Some(effective));
-        }
-    }
-
-    // Rule 6: every task carries a non-empty acceptance list of non-empty strings.
-    rules.push("6".to_string());
-    for task in &input.tasks {
-        let ok_acceptance =
-            !task.acceptance.is_empty() && task.acceptance.iter().all(|a| !a.trim().is_empty());
-        if !ok_acceptance {
-            return reject(
-                Gate::Ask,
-                format!("任务 {} 的 acceptance 必须是非空字符串数组", task.id),
-                asks,
-                rules,
-                Some(effective),
-            );
-        }
-    }
-
-    // Rule 9: preserved_verbatim constraint_id must exist and verbatim must be non-blank.
-    rules.push("9".to_string());
-    for preserved in &input.preserved_verbatim {
-        let exists = input
-            .explicit_constraints
-            .iter()
-            .any(|c| c.id == preserved.constraint_id);
-        if !exists {
-            return reject(
-                Gate::Ask,
-                format!(
-                    "preserved_verbatim 引用了不存在的约束：{}",
-                    preserved.constraint_id
-                ),
-                asks,
-                rules,
-                Some(effective),
-            );
-        }
-    }
-    for preserved in &input.preserved_verbatim {
-        if preserved.verbatim.trim().is_empty() {
-            rules.push("9-nonblank".to_string());
-            return reject(
-                Gate::Ask,
-                "preserved_verbatim.verbatim 必须为非空白字符串".to_string(),
-                asks,
-                rules,
-                Some(effective),
-            );
-        }
+    if let Some(out) = structure_569_failure(input, &asks, &mut rules, effective) {
+        return out;
     }
 
     // Step 4: stop is allowed for complete / material_gap (and error-class stop) after structure.
@@ -481,21 +559,6 @@ pub fn check_intent_review(
         }
     }
 
-    let check_preserved =
-        |asks: BTreeMap<String, u64>, rules: Vec<String>| -> Option<IntentReviewOutcome> {
-            if !input.explicit_constraints.is_empty() && input.preserved_verbatim.is_empty() {
-                Some(reject(
-                    Gate::Ask,
-                    "继续执行必须给出逐字保留片段（preserved_verbatim[] 不能为空）".to_string(),
-                    asks,
-                    rules,
-                    Some(effective),
-                ))
-            } else {
-                None
-            }
-        };
-
     match decision {
         Decision::Continue => {
             if three_present {
@@ -538,7 +601,9 @@ pub fn check_intent_review(
                             );
                         }
                         rules.push("8".to_string());
-                        if let Some(out) = check_preserved(asks.clone(), rules.clone()) {
+                        if let Some(out) =
+                            preserved_continue_failure(input, &asks, &rules, effective)
+                        {
                             return out;
                         }
                         allow(Gate::SelfFillContinue, asks, rules, effective, mode_apply)
@@ -602,7 +667,9 @@ pub fn check_intent_review(
                             );
                         }
                         rules.push("8".to_string());
-                        if let Some(out) = check_preserved(asks.clone(), rules.clone()) {
+                        if let Some(out) =
+                            preserved_continue_failure(input, &asks, &rules, effective)
+                        {
                             return out;
                         }
                         return allow(Gate::SelfFillContinue, asks, rules, effective, mode_apply);
@@ -658,7 +725,7 @@ pub fn check_intent_review(
                         );
                     }
                     rules.push("8".to_string());
-                    if let Some(out) = check_preserved(asks.clone(), rules.clone()) {
+                    if let Some(out) = preserved_continue_failure(input, &asks, &rules, effective) {
                         return out;
                     }
                     return allow(Gate::SelfFillContinue, asks, rules, effective, mode_apply);
@@ -737,4 +804,316 @@ pub fn check_intent_review(
         rules,
         Some(effective),
     )
+}
+
+/// 对话模式 A/B 真值表（dialog_mode 显式申报时启用；省略时走上面的旧口径）。
+#[allow(clippy::too_many_arguments)]
+fn check_dialogue_review(
+    input: &IntentReviewInput,
+    ctx: &IntentReviewContext,
+    classification: Classification,
+    decision: Decision,
+    dialogue_mode: DialogueMode,
+    effective: IntentMode,
+    mut asks: BTreeMap<String, u64>,
+    mut rules: Vec<String>,
+    mode_apply: Option<(ScopeKind, IntentMode)>,
+) -> IntentReviewOutcome {
+    match dialogue_mode {
+        DialogueMode::A => {
+            rules.push("dialogue-A".to_string());
+            if classification != Classification::Complete
+                || decision != Decision::Continue
+                || !input.gaps.is_empty()
+            {
+                return reject(
+                    Gate::Ask,
+                    "模式A（纯问答）只允许 classification=complete、decision=continue、gaps=[]：直接解释后等待用户下一步；若含执行意图请改按模式B申报".to_string(),
+                    asks,
+                    rules,
+                    Some(effective),
+                );
+            }
+            if !input.assumptions.is_empty() && !assumptions_complete(&input.assumptions) {
+                return reject(
+                    Gate::Ask,
+                    "assumptions 字段不完整：每条必须有非空 basis 与 impact_if_wrong".to_string(),
+                    asks,
+                    rules,
+                    Some(effective),
+                );
+            }
+            if let Some(out) = preserved_continue_failure(input, &asks, &rules, effective) {
+                return out;
+            }
+            allow(Gate::Complete, asks, rules, effective, mode_apply)
+        }
+        DialogueMode::B => {
+            rules.push("dialogue-B".to_string());
+            if matches!(
+                classification,
+                Classification::Error
+                    | Classification::Conflict
+                    | Classification::Overreach
+                    | Classification::QualityRisk
+            ) {
+                match decision {
+                    Decision::Continue => {
+                        return reject(
+                            Gate::HardStop,
+                            "error/conflict/overreach/quality_risk 类不得 continue".to_string(),
+                            asks,
+                            rules,
+                            Some(effective),
+                        );
+                    }
+                    Decision::Ask => {
+                        return reject(
+                            Gate::HardStop,
+                            "error/conflict/overreach/quality_risk 类只能 stop".to_string(),
+                            asks,
+                            rules,
+                            Some(effective),
+                        );
+                    }
+                    Decision::Stop => {}
+                }
+            }
+            match classification {
+                Classification::MaterialGap => {
+                    rules.push("3".to_string());
+                    if input.gaps.is_empty() {
+                        return reject(
+                            Gate::Ask,
+                            "material_gap 必须提供非空 gaps[]，code 必须在 G- 闭集（G-TARGET/G-SCOPE/G-CONFIRM/G-IRREV/G-CONFLICT/G-PERM）内".to_string(),
+                            asks,
+                            rules,
+                            Some(effective),
+                        );
+                    }
+                    if input.gaps.iter().any(|g| g.code.is_none()) {
+                        let bad: Vec<String> = input
+                            .gaps
+                            .iter()
+                            .filter(|g| g.code.is_none())
+                            .map(|g| {
+                                if g.raw_code.is_empty() {
+                                    "<缺失>".to_string()
+                                } else {
+                                    g.raw_code.clone()
+                                }
+                            })
+                            .collect();
+                        return reject(
+                            Gate::Ask,
+                            format!(
+                                "material_gap 的 gaps[] code 非法（{}）：code 必须在 G- 闭集（G-TARGET/G-SCOPE/G-CONFIRM/G-IRREV/G-CONFLICT/G-PERM）内",
+                                bad.join(",")
+                            ),
+                            asks,
+                            rules,
+                            Some(effective),
+                        );
+                    }
+                }
+                Classification::Complete => {
+                    rules.push("4".to_string());
+                    if !input.gaps.is_empty() {
+                        return reject(
+                            Gate::Ask,
+                            "complete 的 gaps[] 必须为空（不能携带缺口）".to_string(),
+                            asks,
+                            rules,
+                            Some(effective),
+                        );
+                    }
+                }
+                _ => {}
+            }
+            if let Some(out) = structure_569_failure(input, &asks, &mut rules, effective) {
+                return out;
+            }
+            if decision == Decision::Stop {
+                rules.push("b-stop".to_string());
+                if !adjudication_complete(&input.adjudication) {
+                    return reject(
+                        Gate::Ask,
+                        "模式B 的 decision=stop 必须提供 adjudication（issue 与 recommendation 非空，options 若有则每项非空白）：停下时向用户说明问题并给出意见/选项供其裁决".to_string(),
+                        asks,
+                        rules,
+                        Some(effective),
+                    );
+                }
+                return allow(Gate::HardStop, asks, rules, effective, mode_apply);
+            }
+            if classification == Classification::Complete {
+                match decision {
+                    Decision::Continue => {
+                        rules.push("b-continue".to_string());
+                        if !input.assumptions.is_empty()
+                            && !assumptions_complete(&input.assumptions)
+                        {
+                            return reject(
+                                Gate::Ask,
+                                "assumptions 字段不完整：每条必须有非空 basis 与 impact_if_wrong"
+                                    .to_string(),
+                                asks,
+                                rules,
+                                Some(effective),
+                            );
+                        }
+                        if !refined_nonblank(input) {
+                            return reject(
+                                Gate::Ask,
+                                "模式B 的 decision=continue 必须提供非空 refined_requirement（补全后的完整要求/优质完成形态）".to_string(),
+                                asks,
+                                rules,
+                                Some(effective),
+                            );
+                        }
+                        if let Some(out) =
+                            preserved_continue_failure(input, &asks, &rules, effective)
+                        {
+                            return out;
+                        }
+                        return allow(Gate::Complete, asks, rules, effective, mode_apply);
+                    }
+                    Decision::Ask => {
+                        return reject(
+                            Gate::Ask,
+                            "无缺口时 ask 无意义；complete 只能是 continue 或 stop".to_string(),
+                            asks,
+                            rules,
+                            Some(effective),
+                        );
+                    }
+                    Decision::Stop => {}
+                }
+            }
+            // material_gap：decision=continue / ask（stop 已在前面的 adjudication 分支处理）
+            let mut normal_codes: Vec<GapCode> = Vec::new();
+            let mut three_present = false;
+            let mut confirm_present = false;
+            for gap in &input.gaps {
+                if let Some(code) = gap.code {
+                    if check_is_three_code(code) {
+                        three_present = true;
+                    } else if code == GapCode::Confirm {
+                        confirm_present = true;
+                    } else if check_is_normal_budget_code(code) && !normal_codes.contains(&code) {
+                        normal_codes.push(code);
+                    }
+                }
+            }
+            if decision == Decision::Continue {
+                if three_present {
+                    return reject(
+                        Gate::Ask,
+                        "不可逆/冲突/越权缺口不得 continue".to_string(),
+                        asks,
+                        rules,
+                        Some(effective),
+                    );
+                }
+                if confirm_present {
+                    return reject(
+                        Gate::Ask,
+                        "模式B 下 G-CONFIRM（补全待确认）不得 continue：需确认请用 decision=ask（不占预算）；无需确认请按 complete 申报补全结果".to_string(),
+                        asks,
+                        rules,
+                        Some(effective),
+                    );
+                }
+                rules.push("b-fill".to_string());
+                if !input.assumptions.is_empty() && !assumptions_complete(&input.assumptions) {
+                    return reject(
+                        Gate::Ask,
+                        "assumptions 字段不完整：每条必须有非空 basis 与 impact_if_wrong"
+                            .to_string(),
+                        asks,
+                        rules,
+                        Some(effective),
+                    );
+                }
+                if !assumptions_complete(&input.assumptions) {
+                    return reject(
+                        Gate::Ask,
+                        "模式B 补全继续必须列出假设：assumptions[] 为空或字段不全".to_string(),
+                        asks,
+                        rules,
+                        Some(effective),
+                    );
+                }
+                if !refined_nonblank(input) {
+                    return reject(
+                        Gate::Ask,
+                        "模式B 的 decision=continue 必须提供非空 refined_requirement（补全后的完整要求/优质完成形态）".to_string(),
+                        asks,
+                        rules,
+                        Some(effective),
+                    );
+                }
+                if let Some(out) = preserved_continue_failure(input, &asks, &rules, effective) {
+                    return out;
+                }
+                return allow(Gate::SelfFillContinue, asks, rules, effective, mode_apply);
+            }
+            // decision == Decision::Ask：按码预算规则与旧口径一致（G-CONFIRM 不占预算）
+            if three_present {
+                if normal_codes.is_empty() {
+                    return allow(Gate::Ask, asks, rules, effective, mode_apply);
+                }
+                let exhausted: Vec<String> = normal_codes
+                    .iter()
+                    .filter(|c| remaining_of(&asks, **c, ctx.ask_budget) == 0)
+                    .map(|c| exhaust_reason(*c, ctx.ask_budget))
+                    .collect();
+                if !exhausted.is_empty() {
+                    return reject(
+                        Gate::Ask,
+                        exhausted.join("；"),
+                        asks,
+                        rules,
+                        Some(effective),
+                    );
+                }
+                consume_codes(&mut asks, &normal_codes);
+                return allow(Gate::Ask, asks, rules, effective, mode_apply);
+            }
+            if normal_codes.is_empty() {
+                return allow(Gate::Ask, asks, rules, effective, mode_apply);
+            }
+            if normal_codes.len() >= 2 {
+                let exhausted: Vec<String> = normal_codes
+                    .iter()
+                    .filter(|c| remaining_of(&asks, **c, ctx.ask_budget) == 0)
+                    .map(|c| exhaust_reason(*c, ctx.ask_budget))
+                    .collect();
+                if !exhausted.is_empty() {
+                    return reject(
+                        Gate::Ask,
+                        exhausted.join("；"),
+                        asks,
+                        rules,
+                        Some(effective),
+                    );
+                }
+                consume_codes(&mut asks, &normal_codes);
+                return allow(Gate::Ask, asks, rules, effective, mode_apply);
+            }
+            let code = normal_codes[0];
+            let remaining = remaining_of(&asks, code, ctx.ask_budget);
+            if remaining == 0 {
+                return reject(
+                    Gate::Ask,
+                    exhaust_reason(code, ctx.ask_budget),
+                    asks,
+                    rules,
+                    Some(effective),
+                );
+            }
+            consume_codes(&mut asks, &[code]);
+            allow(Gate::Ask, asks, rules, effective, mode_apply)
+        }
+    }
 }

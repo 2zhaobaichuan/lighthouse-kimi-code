@@ -20,18 +20,19 @@ pub use command_parse::{
     BashWriteScan, check_bash_changes_directory, check_bash_write_scan, normalize_shell_segments,
 };
 pub use enums::{
-    Classification, Decision, GapCode, Gate, IntentGateConfig, IntentMode, ScopeKind,
+    Classification, Decision, DialogueMode, GapCode, Gate, IntentGateConfig, IntentMode, ScopeKind,
     check_is_normal_budget_code, check_is_three_code, normalize_classification, normalize_decision,
-    normalize_gap_code, normalize_gap_code_str, normalize_gate, normalize_gate_config,
-    normalize_gate_str, normalize_intent_mode, normalize_scope_kind,
+    normalize_dialogue_mode, normalize_gap_code, normalize_gap_code_str, normalize_gate,
+    normalize_gate_config, normalize_gate_str, normalize_intent_mode, normalize_scope_kind,
 };
 pub use induction::{
     DedupeMapItem, ExcludedItem, ExplicitConstraintItem, InductionInput, InductionOutcome,
     InductionTask, InferredItem, MissingItem, VerbatimItem, check_induction, detect_cycle_edges,
 };
 pub use intent::{
-    AssumptionInput, ConstraintInput, IntentGapInput, IntentReviewContext, IntentReviewInput,
-    IntentReviewOutcome, PreservedInput, TaskInput, check_intent_review, normalize_effective_mode,
+    AdjudicationInput, AssumptionInput, ConstraintInput, IntentGapInput, IntentReviewContext,
+    IntentReviewInput, IntentReviewOutcome, PreservedInput, TaskInput, check_intent_review,
+    normalize_effective_mode,
 };
 pub use paths::{
     PathReject, check_backup_dir_forbidden, check_declare_paths, check_is_absolute_scope_path,
