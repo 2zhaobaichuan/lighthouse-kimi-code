@@ -183,15 +183,15 @@ const TOOLS_JSON: &str = r#"[
   },
   {
     "name": "record_intent_review",
-    "description": "ICG 意图闸与补全评审：校验分类/6 缺口码闭集（含补全确认 G-CONFIRM）/约束引用/假设/任务与模式真值表；preserved_verbatim 与 mode_action 的 source_quote 做真实用户消息机械子串核验（不做自然语言语义分类），mode_action 切模式另需主会话调用凭据。普通调用返回 ok/gate/rejected_reason/asks_remaining/must_ask_before/audit_file。可选 risk_consent 子对象登记/撤销风险确认：与本轮意图评审合并进同一主流程单事务（主会话专属 provenance 一次凭据核销，可同传 mode_action/scope/source_quote 一次原子完成；内层 source_quote 省略回退顶层，两者都给各自核验），写 state.goals[goal_id].risk_consent 按 goal_id 跨窗继承且摘要含 covered_risk_kinds；intent_gate=off 时仍写 risk_consent 但忽略 mode_action 并给 note；不豁免硬底线也不改硬闸。",
+    "description": "ICG 意图闸与补全评审：校验分类（complete/material_gap/error/conflict/overreach/quality_risk）/6 缺口码闭集（含补全确认 G-CONFIRM）/约束引用/假设/任务与模式真值表；可选 dialogue_mode=A|B 切换对话模式口径（A 纯问答只许 complete+continue；B 含执行意图默认补全直做——continue 必填 refined_requirement、material_gap+continue 须完整 assumptions，error/conflict/overreach/quality_risk 只能 stop 且必填 adjudication{issue,recommendation,options} 供用户裁决；省略 dialogue_mode 走旧口径）。preserved_verbatim 与 mode_action 的 source_quote 做真实用户消息机械子串核验（不做自然语言语义分类），mode_action 切模式另需主会话调用凭据。普通调用返回 ok/gate/rejected_reason/asks_remaining/must_ask_before/audit_file。可选 risk_consent 子对象登记/撤销风险确认：与本轮意图评审合并进同一主流程单事务（主会话专属 provenance 一次凭据核销，可同传 mode_action/scope/source_quote 一次原子完成；内层 source_quote 省略回退顶层，两者都给各自核验），写 state.goals[goal_id].risk_consent 按 goal_id 跨窗继承且摘要含 covered_risk_kinds；intent_gate=off 时仍写 risk_consent 但忽略 mode_action 并给 note；不豁免硬底线也不改硬闸。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "session_id": { "type": "string", "description": "本窗口会话ID；必传。" },
         "classification": {
           "type": "string",
-          "enum": ["complete", "material_gap", "error", "conflict", "overreach"],
-          "description": "意图分类：需求完整／有实质缺口／要求错误／冲突／越权。"
+          "enum": ["complete", "material_gap", "error", "conflict", "overreach", "quality_risk"],
+          "description": "意图分类：complete=需求完整／material_gap=有实质缺口／error=要求错误／conflict=冲突／overreach=越权／quality_risk=无明显错误但按当前理解执行会效果差/品质差（必须 stop 并附 adjudication 供用户裁决）。"
         },
         "gaps": {
           "type": "array",
@@ -257,6 +257,24 @@ const TOOLS_JSON: &str = r#"[
         },
         "scope": { "type": "string", "enum": ["session", "global"], "description": "模式作用域 session|global，仅 mode_action 非空时生效；单独传 scope 会被拒绝；省略时取 intent_gate_scope_default。" },
         "decision": { "type": "string", "enum": ["ask", "continue", "stop"], "description": "决策：问用户／继续／停下。" },
+        "dialogue_mode": {
+          "type": "string",
+          "enum": ["A", "B"],
+          "description": "对话模式（推荐申报；省略走旧真值表兼容）：A=纯问答（只提问求解释/知识讨论、不含让模型做事的意思）：只允许 classification=complete、decision=continue、gaps=[]，直接解释后等待用户下一步；B=含执行意图（含条件式「如果…就…」或直接要求做事，拿不准按 B）：默认①用户可能没说全②要求可能重复/包含/矛盾需重推整理③按人类满意的优质完成形态倒推（必要时联网调查），无问题直接执行；矛盾/错误或 quality_risk 必须 decision=stop 并在 adjudication 写清问题与意见供用户裁决。"
+        },
+        "refined_requirement": {
+          "type": "string",
+          "description": "B 模式补全后的完整要求/优质完成形态（去重、去矛盾、补全未说完部分）；dialogue_mode=B 且 decision=continue 时必填非空白。"
+        },
+        "adjudication": {
+          "type": "object",
+          "description": "dialogue_mode=B 且 decision=stop 时必填：停下时向用户说明问题并给出意见/建议选项供其裁决。",
+          "properties": {
+            "issue": { "type": "string", "description": "发现的矛盾/错误/品质风险等问题（非空白）。" },
+            "recommendation": { "type": "string", "description": "你的意见/推荐方案（非空白）。" },
+            "options": { "type": "array", "items": { "type": "string" }, "description": "可选：给用户裁决的建议选项列表（每项非空白）。" }
+          }
+        },
         "risk_consent": {
           "type": "object",
           "description": "可选：任务危险/敏感操作风险确认与预授权登记（省略或为 null 时保持普通意图闸原行为，含 R10 子代理普通意图申报合同）。传非空对象时与本轮意图评审并入同一主流程、同一 update_state_try 锁内闭包：要求主会话 Pre provenance（子代理 set/revoke 一律拒）并一次核销凭据，可同传 mode_action/scope/顶层 source_quote；存 state.goals[goal_id].risk_consent（摘要含 covered_risk_kinds，仅 active pre_authorized 覆盖的具体 R-* 码），正常同时写会话 intent.gate/mode，intent_gate=off 时不写普通意图状态仅写风险。",
