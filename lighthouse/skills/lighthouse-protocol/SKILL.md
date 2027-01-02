@@ -6,6 +6,7 @@ description: 灯塔协议 3.0 全量规程与多目标档案手册。当需要�
 # 灯塔协议 3.0 · 全局规程与多目标接力
 
 > 一句话：插件开启即全局生效，把项目状态和目标身份搬进文件，用"灯塔已亮 + 验签"确认交接；交班必须带「目标身份 + 工作线与接管意图 + 所需能力 + 用户长期指令」。改技能/插件时 `work_line` 填 `toolchain`（只定允许域、不写小说正文；续行优先级：本轮用户消息授权 > 生效持续指令 > handoff_intent > 保守默认，看插件 `resume_decision` 的 `proceed` 决定直接开工还是先验签汇报确认）；
+- **意图闸对话模式 A/B（3.0.3）**：`record_intent_review` 可选 `dialogue_mode`（省略走旧口径）。A＝纯问答只许 `complete+continue+gaps=[]`，解释后等用户下一步；B＝含执行意图默认补全（`continue` 必填 `refined_requirement`；`material_gap+continue` 须完整 `assumptions`、非三硬码且不得 `G-CONFIRM`）；`error`/`conflict`/`overreach`/`quality_risk` 只许 `stop`，B 下 `stop` 必填 `adjudication{issue,recommendation,options[]}` 供用户裁决；详见 `SYSTEM.md` 第六节与 README 工具表。
 - **风险确认与老板需求账本**：连续执行工作流与 `requirement_updates` 处置规则见 `SYSTEM.md` 第六节（「一口气做完」照抄示例见 README 风险确认专节）。同一目标跨窗沿用 `goal_id`，无关目标不得混用档案。
 
 ## 何时用本技能
