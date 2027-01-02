@@ -1205,7 +1205,7 @@ fn run_hook_dispatch(
             if let Some(kind) = out.gov_block {
                 let stderr = match kind {
                     "hard_stop" => {
-                        "已判定 hard_stop，必须向用户说明并停下（本回合已拦一次；下一次用户输入后可再判）。\n"
+                        "已判定 hard_stop，必须向用户说明并停下（本回合已拦一次；下一次用户输入后可再判）。说明时讲清问题点、你的意见与建议选项，供用户裁决。\n"
                             .to_string()
                     }
                     "boss_requirement_unreviewed" => {
