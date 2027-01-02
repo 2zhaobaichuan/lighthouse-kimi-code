@@ -109,7 +109,14 @@ fn r12_mcp_tools_list_counts_and_enums_and_schema_sync() {
     let props = &icg["inputSchema"]["properties"];
     assert_eq!(
         props["classification"]["enum"],
-        json!(["complete", "material_gap", "error", "conflict", "overreach"])
+        json!([
+            "complete",
+            "material_gap",
+            "error",
+            "conflict",
+            "overreach",
+            "quality_risk"
+        ])
     );
     assert_eq!(
         props["gaps"]["items"]["properties"]["code"]["enum"],

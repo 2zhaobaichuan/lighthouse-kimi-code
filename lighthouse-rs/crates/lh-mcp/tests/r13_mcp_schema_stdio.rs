@@ -172,7 +172,14 @@ fn r13_mcp_tools_list_counts_required_and_enum_sets_unchanged() {
     );
     assert_eq!(
         icg["inputSchema"]["properties"]["classification"]["enum"],
-        json!(["complete", "material_gap", "error", "conflict", "overreach"])
+        json!([
+            "complete",
+            "material_gap",
+            "error",
+            "conflict",
+            "overreach",
+            "quality_risk"
+        ])
     );
     assert_eq!(
         icg["inputSchema"]["properties"]["decision"]["enum"],
