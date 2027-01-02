@@ -2,6 +2,21 @@
 
 本文件记录灯塔协议（Lighthouse Protocol）各版本的重要变更，格式参考 Keep a Changelog 惯例。
 
+## [3.0.3] - 2027-01-02
+
+补丁版本 `v3.0.3`（面向 Windows 上的 Kimi Code Desktop）：为意图闸补全「对话模式 A/B 与质量风险裁决」。`kimi.plugin.json` 的 `version`/`name`、工具总数（17）、302 项自检口径保持不变；`SYSTEM.md` 更新为 31,981 字节（仍 <32,000 字节预算）。
+
+### 新增
+- **意图闸对话模式 `dialogue_mode`（`A`/`B`）**：`record_intent_review` 新增可选参数 `dialogue_mode`，省略时保留 3.0.2 旧真值表兼容。
+  - **模式 A（纯问答）**：只允许 `classification=complete`、`decision=continue`、`gaps=[]`，直接解释后等待用户下一步；含执行意图时须按模式 B 申报。
+  - **模式 B（含执行意图）**：默认补全后执行——`continue` 必填 `refined_requirement`（补全后的完整要求/优质完成形态）；`material_gap+continue` 仅限非三硬码且不含 `G-CONFIRM`，须完整 `assumptions`（每条非空 `basis`/`impact_if_wrong`）＋`refined_requirement`；`G-CONFIRM` 需确认走 `ask`。
+  - **质量风险 `classification=quality_risk`**：无明显错误但按当前理解执行会致效果差/品质差；`error`/`conflict`/`overreach`/`quality_risk` 只许 `stop`。模式 B 下任意 `decision=stop` 必填 `adjudication{issue,recommendation,options[]}`（issue、recommendation 非空；options 若有每项非空白），停止时向用户说明问题点、意见与建议选项供其裁决。
+  - 状态落盘新增 `state.sessions[sid].intent.dialogue_mode`（意图白名单 8 字段）；MCP schema 的 `classification` enum 增 `quality_risk`，新增 `dialogue_mode`/`refined_requirement`/`adjudication` 属性（`required` 仍 `["session_id","classification","decision"]`）。
+  - 提醒文案（`lh-core::copy` 的 `INTENT_GATE_REMINDER` 与 `INTENT_MISSING_REMINDER`）、`hard_stop` Stop 文案（追加「说明时讲清问题点、你的意见与建议选项，供用户裁决。」）、`SYSTEM.md`、README、SKILL 已同步。
+
+### 测试
+- 新增 `lh-intent/tests/dialogue_mode_rules.rs`（10 项真值表与旧口径兼容单测）；lh-core `l10_governance` 新增 4 项工具级用例（dialogue_mode 持久化与非法值拒绝、quality_risk+adjudication、旧口径 quality_risk 只许 stop、B material_gap+continue 在 ask 配置放行）；同步 lh-mcp r12/r13 schema 断言、lh-hook hard_stop 文案断言与 lh-cli 打包断言（SYSTEM.md 31,981 字节，added_section_lines=51 不变）。全量 `cargo test --workspace --all-targets --locked` 全绿、`lighthouse-tool.exe selftest` 302 PASS、`audit-no-node` 7/7。
+
 ## [3.0.2] - 2026-12-27
 
 补丁版本 `v3.0.2`（面向 Windows 上的 Kimi Code Desktop）：集中修复提醒与子代理计数/时机、heredoc 解析的四类误报根因。`kimi.plugin.json` 的 `version`/`name`、`SYSTEM.md`（31,897 字节）与 302 项自检口径保持不变。
