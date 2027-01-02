@@ -83,6 +83,28 @@ fn parse_intent_input(args: &Value) -> IntentReviewInput {
         .and_then(Value::as_str)
         .and_then(lh_intent::normalize_decision);
 
+    let dialogue_mode: Option<lh_intent::DialogueMode> =
+        match obj.and_then(|o| o.get("dialogue_mode")) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => match lh_intent::normalize_dialogue_mode(s) {
+                Some(m) => Some(m),
+                None => {
+                    note_error(
+                        &mut parse_error,
+                        "dialogue_mode 非法：只能是 A 或 B".to_string(),
+                    );
+                    None
+                }
+            },
+            Some(_) => {
+                note_error(
+                    &mut parse_error,
+                    "dialogue_mode 非法：只能是 A 或 B".to_string(),
+                );
+                None
+            }
+        };
+
     let mut scope: Option<ScopeKind> = None;
     if let Some(value) = obj.and_then(|o| o.get("scope"))
         && !value.is_null()
@@ -344,6 +366,46 @@ fn parse_intent_input(args: &Value) -> IntentReviewInput {
         }
     }
 
+    let refined_requirement = match obj.and_then(|o| o.get("refined_requirement")) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(_) => {
+            note_error(
+                &mut parse_error,
+                "refined_requirement 必须是字符串".to_string(),
+            );
+            String::new()
+        }
+    };
+
+    let mut adjudication: Option<lh_intent::AdjudicationInput> = None;
+    if let Some(value) = obj.and_then(|o| o.get("adjudication"))
+        && !value.is_null()
+    {
+        match value.as_object() {
+            None => note_error(&mut parse_error, "adjudication 必须是对象".to_string()),
+            Some(adj_obj) => {
+                let issue = opt_string(adj_obj, "issue", "adjudication.issue", &mut parse_error);
+                let recommendation = opt_string(
+                    adj_obj,
+                    "recommendation",
+                    "adjudication.recommendation",
+                    &mut parse_error,
+                );
+                let options = parse_string_array(
+                    adj_obj.get("options"),
+                    "adjudication.options",
+                    &mut parse_error,
+                );
+                adjudication = Some(lh_intent::AdjudicationInput {
+                    issue,
+                    recommendation,
+                    options,
+                });
+            }
+        }
+    }
+
     IntentReviewInput {
         parse_error,
         classification,
@@ -356,6 +418,9 @@ fn parse_intent_input(args: &Value) -> IntentReviewInput {
         scope,
         mode_action,
         source_quote,
+        dialogue_mode,
+        refined_requirement,
+        adjudication,
     }
 }
 
@@ -989,6 +1054,9 @@ pub fn tool_record_intent_review(paths: &Paths, args: &Value) -> Result<Value> {
                     );
                 }
                 updates.insert("stop_blocked_once".into(), Value::Bool(false));
+                if let Some(dm) = input.dialogue_mode {
+                    updates.insert("dialogue_mode".into(), Value::String(dm.to_string()));
+                }
                 updates.insert(
                     "asks_remaining".into(),
                     asks_to_value(&recheck.asks_remaining),

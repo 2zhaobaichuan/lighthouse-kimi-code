@@ -16,9 +16,10 @@ use crate::state::Session;
 
 pub const LEDGER_MAX: usize = 200;
 
-pub const INTENT_FIELDS: [&str; 7] = [
+pub const INTENT_FIELDS: [&str; 8] = [
     "gate",
     "mode",
+    "dialogue_mode",
     "stop_blocked_once",
     "intent_missing_notified",
     "asks_remaining",
@@ -468,7 +469,7 @@ pub fn asks_to_value(asks: &BTreeMap<String, u64>) -> Value {
     Value::Object(map)
 }
 
-/// Writes the seven-field intent whitelist: `updates` fields override, other whitelisted fields
+/// Writes the intent whitelist: `updates` fields override, other whitelisted fields
 /// are carried from `existing`; unknown keys (including legacy `intent_prompted`) are dropped.
 pub fn merge_intent_whitelist(
     existing: Option<&Map<String, Value>>,
