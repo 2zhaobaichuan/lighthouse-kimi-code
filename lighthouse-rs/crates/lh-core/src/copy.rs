@@ -1,8 +1,8 @@
 //! Shared governance reminder copy (single source of truth for hook and prompt texts).
 
-pub const INTENT_GATE_REMINDER: &str = "意图闸提醒：用户表达可能不完整/有省略。先理解并对抗式审查补全用户真实意图（保留原话约束、不违背原意、推断标假设）；默认简要给出补全版请用户确认是否是其真实要求（缺口码 G-CONFIRM）。若用户已要求不暂停/不喜欢暂停，或缺口仅属非关键细节，则标假设后直接按补全版继续。补全不得与原要求对抗；原命令本身有错误/冲突/越权必须停下询问。判定用 record_intent_review。改代码先声明 write_scope（覆盖任务直接相关代码范围），在 scope 内主动自动清理代码山/重构劣质过时实现/修 bug 不逐项问；每批 begin_write_batch 并跑测试 record_scope_evidence 结清。";
+pub const INTENT_GATE_REMINDER: &str = "意图闸提醒：用户表达可能不完整/有省略。判定用 record_intent_review 并申报 dialogue_mode：A=纯提问/知识讨论且不含做事要求→直接解释后等用户下一步（只许 complete+continue、空 gaps）；B=含执行意图（含条件式「如果…就…」或直接要求，拿不准按 B）→默认①用户可能没说全②要求可能重复/包含/矛盾，需重推整理③按人类满意的优质完成形态倒推（必要时联网调查）；有矛盾/错误，或虽无错但会致效果差/品质差（classification=quality_risk）→必须 decision=stop 并在 adjudication 写清 issue、recommendation、options 供用户裁决；否则直接执行（continue 必填 refined_requirement；material_gap+continue 须完整 assumptions，G-CONFIRM 需确认走 ask）。补全不得违背原意、保留原话约束。改代码先声明 write_scope、批前 begin_write_batch、批后 record_scope_evidence 结清；scope 内清理代码山/重构/修 bug 不逐项问。";
 
-pub const INTENT_MISSING_REMINDER: &str = "未过意图闸：本会话尚无有效 record_intent_review 结果。请先按意图闸规则做补全评审（补全确认用 G-CONFIRM）；原命令错误/冲突/越权必须停下。";
+pub const INTENT_MISSING_REMINDER: &str = "未过意图闸：本会话尚无有效 record_intent_review 结果。请先判定 dialogue_mode：A 纯问答→complete+continue+空 gaps 直接解释；B 含执行意图→默认补全，有矛盾/错误/quality_risk 必须 stop 并附 adjudication 供用户裁决，无问题 continue 带 refined_requirement；随后调 record_intent_review。";
 
 pub const INDUCTION_REMINDER: &str = "长需求：先归纳（去重／分离显式·推断·缺失／列任务+完成判据），再用 `record_task_induction` 落库";
 
