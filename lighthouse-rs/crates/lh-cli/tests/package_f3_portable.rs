@@ -105,9 +105,9 @@ fn pkg_manifest_self_consistent_and_two_builds_byte_identical() {
     }
 
     let sys_bytes = fs::read(out1.join("SYSTEM.md")).unwrap();
-    assert_eq!(sys_bytes.len(), 31897, "candidate SYSTEM.md bytes");
+    assert_eq!(sys_bytes.len(), 31981, "candidate SYSTEM.md bytes");
     assert!(sys_bytes.len() < 32_000 && sys_bytes.len() < 32_768);
-    assert_eq!(rep1.system_md_bytes, 31897);
+    assert_eq!(rep1.system_md_bytes, 31981);
     assert_eq!(rep1.added_section_lines, 51);
 
     let readme = fs::read_to_string(out1.join("README.md")).unwrap();
@@ -164,7 +164,7 @@ fn r5_pkg_version_titles_and_subagent_contract_docs_consistent() {
     let tmp = TempRoot::new("r5docs");
     let out = tmp.0.join("out");
     let rep = build_windows_package(&formal_dir(), &locate_bin_dir(), &out).expect("build r5 docs");
-    assert_eq!(rep.system_md_bytes, 31897);
+    assert_eq!(rep.system_md_bytes, 31981);
     let sys = fs::read_to_string(out.join("SYSTEM.md")).unwrap();
     assert!(
         sys.starts_with("# 灯塔协议 3.0（Lighthouse Protocol 3.0）"),
