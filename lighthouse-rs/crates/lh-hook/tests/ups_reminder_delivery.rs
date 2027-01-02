@@ -371,15 +371,20 @@ fn intent_reminder_every_real_message_including_self_fill_and_off_silent_and_no_
         o_sf.stdout
     );
     for token in [
-        "对抗式审查",
-        "补全",
-        "假设",
+        "用户表达可能不完整/有省略",
+        "dialogue_mode",
+        "complete+continue",
+        "空 gaps",
+        "refined_requirement",
+        "assumptions",
+        "quality_risk",
+        "adjudication",
         "G-CONFIRM",
         "record_intent_review",
         "write_scope",
         "begin_write_batch",
         "record_scope_evidence",
-        "错误/冲突/越权",
+        "补全不得违背原意",
     ] {
         assert!(
             o_sf.stdout.contains(token),

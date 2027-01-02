@@ -190,6 +190,12 @@ fn stop_hard_stop_blocks_once_then_user_prompt_resets() {
         "stderr={}",
         s1.stderr
     );
+    assert!(
+        s1.stderr
+            .contains("说明时讲清问题点、你的意见与建议选项，供用户裁决"),
+        "hard_stop must tell the model to present problems, opinion and options: stderr={}",
+        s1.stderr
+    );
     assert_eq!(state_intent(&home)["stop_blocked_once"], json!(true));
     let s2 = run_hook(&home, "stop", &json!({"session_id": SID}));
     assert_eq!(
